@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// 主界面：侧栏 / 内容区两栏，详情按需以弹窗出现。
-/// 和 macOS 版的差别在于详情不再是常驻右栏（见 InspectorPresenter），
+/// 主界面：侧栏 / 内容区两栏，详情按需以浮层出现。
+/// 和 macOS 版的差别在于详情不再是常驻右栏（见 InspectorSheet），
 /// 以及标题栏按钮（置顶、全局快捷键在 iPad 上没有）和搜索框的落位。
 struct MainView: View {
     @Environment(AppModel.self) private var model
@@ -15,7 +15,9 @@ struct MainView: View {
             SidebarView().modifier(NavBarChrome())
         } detail: {
             ContentArea()
-                .modifier(InspectorPresenter(isPresented: showInspector))
+                .sheet(isPresented: showInspector) {
+                    InspectorSheet()
+                }
                 .modifier(NavBarChrome())
         }
         .onAppear {

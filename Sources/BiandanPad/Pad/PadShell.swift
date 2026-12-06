@@ -6,21 +6,10 @@ import SwiftUI
 /// 13 寸横屏 1366 减去 220 侧栏、再切 320 给详情，内容区只剩 800 出头，四象限和标题栏都会被裁；
 /// 竖屏（1032）更是直接把详情挤成一条。而且详情栏一旦收起来，点卡片只改选中态、
 /// 详情并不会自己冒出来，看起来就像「点待办没反应」。所以这里统一改成 page sheet。
-struct InspectorPresenter: ViewModifier {
-    @Binding var isPresented: Bool
-
-    func body(content: Content) -> some View {
-        content.sheet(isPresented: $isPresented) {
-            InspectorSheet()
-        }
-    }
-}
-
-/// 详情弹窗：顶部「详情 / 完成」标题栏 + 检查器本体。
 ///
-/// 检查器里能触发的几个弹层（删除、重复规则、专注编辑 / 删除）必须在这里再挂一份：
-/// UIKit 同一层只能 present 一个，根视图那份在弹窗打开时会被挡掉，点了删除会没反应。
-/// 挂在弹窗自己的层级里就是叠在弹窗上，实测可用。
+/// 键盘避让交给系统：sheet 里的滚动视图由 UIKit 自己上移输入框（这是模态的正常行为），
+/// 我们不再自己算键盘高度、也不再手工滚——之前那套自定义避让和 sheet 的安全区打架，
+/// 反而把标题框顶出了可视区。
 struct InspectorSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -42,6 +31,8 @@ struct InspectorSheet: View {
         .tint(Theme.accent)
         .modifier(InspectorSheetSizing())
         .presentationBackground(Theme.background)
+        // 检查器里能触发的几个弹层（删除、重复规则、专注编辑 / 删除）必须在这里再挂一份：
+        // UIKit 同一层只能 present 一个，根视图那份在弹窗打开时会被挡掉，点了删除会没反应。
         .sheet(item: $model.deleteRequest) { item in
             DeleteTaskSheet(item: item).environment(model)
         }

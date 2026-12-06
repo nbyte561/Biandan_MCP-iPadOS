@@ -49,6 +49,18 @@ struct PadRootView: View {
                 MainView()
             }
         }
+        // 键盘只负责盖住界面，不参与排版：横屏调起键盘时，侧栏、标题栏、日历、四象限都保持原尺寸。
+        // 这里有两道闸，缺一不可：
+        // 1. SwiftUI 排版层——`.ignoresSafeArea(.keyboard)`，管纯 SwiftUI 的子树；
+        // 2. UIKit 层——`KeyboardImmunity`，把键盘从窗口安全区里摘掉，管 NavigationSplitView
+        //    底下的 UISplitViewController 这类 SwiftUI 管不到的容器（见 Pad/KeyboardImmunity.swift）。
+        // 只做第一道时，split view 仍会按带键盘的安全区收窄，四象限被压扁。
+        .ignoresSafeArea(.keyboard, edges: .bottom)
+        .overlay(alignment: .topLeading) {
+            KeyboardImmunityProbe()
+                .frame(width: 1, height: 1)
+                .allowsHitTesting(false)
+        }
         .sheet(item: $authItem) { item in
             PadAuthWebView(url: item.url) { authItem = nil }
                 .environment(model)

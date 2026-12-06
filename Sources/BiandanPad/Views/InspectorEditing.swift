@@ -238,6 +238,12 @@ struct OccurrenceActionsPanel: View {
 
 // MARK: - 编辑任务定义（Task）
 
+/// 编辑区里能拿到焦点的输入框。详情弹窗按它在键盘弹出时把输入框滚到可见位置。
+enum EditField: Hashable {
+    case title, remark, locationName, latitude, longitude
+    case subtask(Int)
+}
+
 struct TaskEditPanel: View {
     @Environment(AppModel.self) private var model
     let task: TaskDef
@@ -263,7 +269,6 @@ struct TaskEditPanel: View {
     @State private var subtasks: [String]
     /// 草稿建立时（或上次合并新版本时）各分区的原值，用来判断哪些分区改过。
     @State private var base: EditBaseline
-
     init(task: TaskDef, occurrence: Occurrence) {
         self.task = task
         self.occurrence = occurrence
@@ -329,7 +334,7 @@ struct TaskEditPanel: View {
         base = new
     }
 
-    @FocusState private var titleFocused: Bool
+    @FocusState private var focused: EditField?
 
     private var taskID: String { task.id1 }
 
@@ -353,7 +358,7 @@ struct TaskEditPanel: View {
         guard model.pendingTitleFocus else { return }
         model.pendingTitleFocus = false
         try? await Task.sleep(for: .milliseconds(120))
-        titleFocused = true
+        focused = .title
     }
 
     var body: some View {
@@ -378,12 +383,15 @@ struct TaskEditPanel: View {
             VStack(alignment: .leading, spacing: 6) {
                 TextField("标题", text: $title)
                     .themedField()
-                    .focused($titleFocused)
+                    .focused($focused, equals: .title)
+                    .id(EditField.title)
                     .onSubmit { saveText() }
                     .task(id: model.titleFocusRequest) { await focusTitleIfRequested() }
                 TextField("备注", text: $remark, axis: .vertical)
                     .themedField()
                     .lineLimit(2...6)
+                    .focused($focused, equals: .remark)
+                    .id(EditField.remark)
                 if !content.attachments.isEmpty {
                     Text(verbatim: "附件 \(content.attachments.count) 个，修改备注时会保留")
                         .font(.system(size: 11))
@@ -545,6 +553,8 @@ struct TaskEditPanel: View {
                 TextField("名称或地址", text: $locationName)
                     .themedField()
                     .frame(maxWidth: 200)
+                    .focused($focused, equals: .locationName)
+                    .id(EditField.locationName)
             }
             EditRow("地图", field: "MapKit") {
                 Button("在地图上选点…") { showMapPicker = true }
@@ -554,11 +564,15 @@ struct TaskEditPanel: View {
                 TextField("GCJ-02", text: $latitudeText)
                     .themedField()
                     .frame(maxWidth: 140)
+                    .focused($focused, equals: .latitude)
+                    .id(EditField.latitude)
             }
             EditRow("经度", field: "longitude") {
                 TextField("GCJ-02", text: $longitudeText)
                     .themedField()
                     .frame(maxWidth: 140)
+                    .focused($focused, equals: .longitude)
+                    .id(EditField.longitude)
             }
             EditRow("地点提醒", field: "isRemind bit1") {
                 Toggle("", isOn: $locationRemind).toggleStyle(.switch).labelsHidden().controlSize(.mini)
@@ -622,6 +636,8 @@ struct TaskEditPanel: View {
                             set: { if index < subtasks.count { subtasks[index] = $0 } }
                         ))
                         .themedField()
+                        .focused($focused, equals: .subtask(index))
+                        .id(EditField.subtask(index))
                         Button {
                             if index < subtasks.count { subtasks.remove(at: index) }
                         } label: {

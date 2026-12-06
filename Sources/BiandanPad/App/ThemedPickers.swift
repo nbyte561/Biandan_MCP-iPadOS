@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - 主题选择组件：日期、时刻、待办单（遵循 DESIGN.md，替代系统 DatePicker / Picker）
 
@@ -71,6 +72,11 @@ struct ThemedDateField: View {
     let minimum: LocalDate?
     let tint: Color
     @State private var open = false
+    /// 输入框在窗口里的位置：决定月历弹层往上还是往下展开。
+    @State private var anchor: CGRect = .zero
+
+    /// 完整排版的月历面板高度（标题 24 + 快捷日期 24 + 6 行 ×36 的网格 + 已选行 + 内边距）。
+    private static let fullPanelHeight: CGFloat = 383
 
     init(date: Binding<LocalDate>, minimum: LocalDate? = nil, tint: Color = Theme.accent) {
         _date = date
@@ -113,13 +119,52 @@ struct ThemedDateField: View {
             .fieldChrome(active: open, tint: tint)
         }
         .buttonStyle(.plain)
-        .popover(isPresented: $open, arrowEdge: .bottom) {
+        .background {
+            GeometryReader { proxy in
+                let rect = proxy.frame(in: .global)
+                Color.clear
+                    .onAppear { anchor = rect }
+                    .onChange(of: rect) { _, new in anchor = new }
+            }
+        }
+        // 系统默认只会按 arrowEdge 往一个方向摆；摆不下时它不会自动翻边，
+        // 而是把弹层高度压到剩余空间、内容被裁掉（截图里的「挤压」）。
+        // 这里先量出输入框在窗口里的位置，再挑放得下的一侧。
+        .popover(isPresented: $open, arrowEdge: popoverBelow ? .top : .bottom) {
             ThemedCalendarPanel(selection: date, minimum: minimum, today: today,
-                                weekStart: model.weekStart, tint: tint) { picked in
+                                weekStart: model.weekStart, tint: tint,
+                                maxHeight: chosenSpace) { picked in
                 date = picked
                 open = false
             }
         }
+    }
+
+    /// 锚点往上、往下各剩多少（留 12pt 给箭头和阴影）。
+    private var spaceAbove: CGFloat { max(0, anchor.minY - 12) }
+    private var spaceBelow: CGFloat { max(0, PadWindow.height - anchor.maxY - 12) }
+
+    /// 优先选能完整放下的一侧；两边都放不下时选空间大的那边，由面板自己降成紧凑档。
+    private var popoverBelow: Bool {
+        guard anchor.height > 0 else { return false }
+        if spaceBelow >= Self.fullPanelHeight { return true }
+        if spaceAbove >= Self.fullPanelHeight { return false }
+        return spaceBelow >= spaceAbove
+    }
+
+    /// 选中那一侧可用的高度，面板按它决定要不要收起快捷日期 / 压行高。
+    private var chosenSpace: CGFloat { popoverBelow ? spaceBelow : spaceAbove }
+}
+
+/// 当前窗口高度：窗口模式下比屏幕小，按 window 算才不会误判下方空间。
+private enum PadWindow {
+    static var height: CGFloat {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let windows = scenes.flatMap(\.windows)
+        if let window = windows.first(where: \.isKeyWindow) ?? windows.first {
+            return window.bounds.height
+        }
+        return UIScreen.main.bounds.height
     }
 }
 
@@ -130,16 +175,19 @@ struct ThemedCalendarPanel: View {
     let today: LocalDate
     let weekStart: Int
     let tint: Color
+    /// 弹层那一侧可用的高度（由输入框在窗口里的位置算出来）。放不下完整排版时自动进入紧凑档。
+    let maxHeight: CGFloat
     let onPick: (LocalDate) -> Void
     @State private var month: LocalDate
 
     init(selection: LocalDate, minimum: LocalDate?, today: LocalDate, weekStart: Int, tint: Color,
-         onPick: @escaping (LocalDate) -> Void) {
+         maxHeight: CGFloat = .infinity, onPick: @escaping (LocalDate) -> Void) {
         self.selection = selection
         self.minimum = minimum
         self.today = today
         self.weekStart = weekStart
         self.tint = tint
+        self.maxHeight = maxHeight
         self.onPick = onPick
         _month = State(initialValue: selection.firstOfMonth)
     }
@@ -168,7 +216,7 @@ struct ThemedCalendarPanel: View {
     }
 
     var body: some View {
-        let days = CalendarView.gridDays(month: month, weekStart: weekStart)
+        let metrics = metrics(fitting: maxHeight)
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(verbatim: "\(month.year)年\(month.month)月")
@@ -195,58 +243,76 @@ struct ThemedCalendarPanel: View {
                 navButton("chevron.right") { month = month.adding(months: 1).firstOfMonth }
             }
 
-            HStack(spacing: 5) {
-                ForEach(shortcuts) { shortcut in
-                    shortcutChip(shortcut)
-                }
-            }
-
-            VStack(spacing: 2) {
-                HStack(spacing: 0) {
-                    ForEach(0..<7, id: \.self) { index in
-                        let weekday = floorMod(index + weekStart, 7)
-                        Text(LocalDate.weekdayShortNames[weekday])
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(weekday == 0 || weekday == 6 ? Theme.weekend : Theme.subtext)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 20)
-                    }
-                }
-                ForEach(0..<6, id: \.self) { row in
-                    HStack(spacing: 0) {
-                        ForEach(0..<7, id: \.self) { column in
-                            let day = days[row * 7 + column]
-                            DayCell(day: day,
-                                    inMonth: day.month == month.month,
-                                    selected: day == selection,
-                                    isToday: day == today,
-                                    disabled: minimum.map { day < $0 } ?? false,
-                                    tint: tint) {
-                                onPick(day)
-                            }
-                            .frame(maxWidth: .infinity)
-                        }
+            if metrics.showsShortcuts {
+                HStack(spacing: 5) {
+                    ForEach(shortcuts) { shortcut in
+                        shortcutChip(shortcut)
                     }
                 }
             }
-            .padding(6)
-            .background(RoundedRectangle(cornerRadius: 10).fill(Theme.card))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.line))
 
-            HStack(spacing: 6) {
-                Circle().fill(tint).frame(width: 7, height: 7)
-                Text(verbatim: "已选 " + DateText.title(selection, today: today))
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Theme.text)
-                Text(LunarCalendar.headerText(for: selection))
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.subtext)
-                Spacer(minLength: 0)
+            monthGrid(metrics)
+
+            if metrics.showsFooter {
+                HStack(spacing: 6) {
+                    Circle().fill(tint).frame(width: 7, height: 7)
+                    Text(verbatim: "已选 " + DateText.title(selection, today: today))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.text)
+                    Text(LunarCalendar.headerText(for: selection))
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.subtext)
+                    Spacer(minLength: 0)
+                }
             }
         }
         .padding(14)
         .frame(width: 320)
         .background(Theme.panel)
+    }
+
+    // MARK: 月网格（左右滑动换月）
+
+    /// 网格宽度：面板 320 − 左右 padding 14×2。滑动一屏正好换一个月。
+    private var gridWidth: CGFloat { 292 }
+
+    /// 排版档位：完整版 383pt 高；弹层贴着窗口边缘时先丢快捷日期、再压行高、
+    /// 最后丢底部「已选」行——宁可少点装饰，也不让系统把弹层高度裁掉半截。
+    struct Metrics {
+        let cellHeight: CGFloat
+        let showsShortcuts: Bool
+        let showsFooter: Bool
+        var showsLunar: Bool { cellHeight >= 28 }
+
+        /// 和 body 的实际排版一一对应：上下内边距 28、标题 24、项目间距 10、
+        /// 快捷日期 24、网格（内边距 12 + 表头 20 + 6 个 2pt 间距 + 6 行）、已选行 17。
+        var totalHeight: CGFloat {
+            28 + 24 + 10
+                + (showsShortcuts ? 24 + 10 : 0)
+                + (44 + 6 * cellHeight)
+                + (showsFooter ? 10 + 17 : 0)
+        }
+    }
+
+    private func metrics(fitting maxHeight: CGFloat) -> Metrics {
+        let options: [Metrics] = [
+            .init(cellHeight: 36, showsShortcuts: true, showsFooter: true),
+            .init(cellHeight: 32, showsShortcuts: true, showsFooter: true),
+            .init(cellHeight: 36, showsShortcuts: false, showsFooter: true),
+            .init(cellHeight: 32, showsShortcuts: false, showsFooter: true),
+            .init(cellHeight: 30, showsShortcuts: false, showsFooter: true),
+            .init(cellHeight: 28, showsShortcuts: false, showsFooter: false),
+            .init(cellHeight: 26, showsShortcuts: false, showsFooter: false),
+            .init(cellHeight: 24, showsShortcuts: false, showsFooter: false),
+        ]
+        let limit = maxHeight.isFinite ? maxHeight - 6 : .infinity
+        return options.first { $0.totalHeight <= limit } ?? options[options.count - 1]
+    }
+
+    private func monthGrid(_ metrics: Metrics) -> some View {
+        MonthPager(month: $month, selection: selection, today: today, minimum: minimum,
+                   weekStart: weekStart, tint: tint, width: gridWidth,
+                   cellHeight: metrics.cellHeight, showsLunar: metrics.showsLunar, onPick: onPick)
     }
 
     private func navButton(_ symbol: String, action: @escaping () -> Void) -> some View {
@@ -284,12 +350,193 @@ struct ThemedCalendarPanel: View {
     }
 }
 
+// MARK: - 可滑动的月网格
+
+/// 手势方向：一次拖动手势只判一次方向。
+///
+/// 之前是每帧比较 `|dx| > |dy|`，斜着拖时这一帧算横向、下一帧算竖向，位移断断续续，
+/// 看起来就像「不跟手」。现在越过触发距离时定一次，之后整个手势都按这个方向走。
+private enum SwipeAxis { case undecided, horizontal, vertical }
+
+/// 一个月历页：自己持有拖动位移，翻页通过 binding 改外层月份。
+///
+/// 拖动时只有这个视图重算，弹层标题、快捷日期、底部「已选」都不跟着重建；
+/// 前、中、后三页的格子交给 `CalendarMonthGrid`（`Equatable`），输入没变时 SwiftUI 直接
+/// 跳过它的 body —— 每帧真正变的只有三个 offset。三页常驻还解决了一个手感问题：
+/// 以前邻月是在手指开始拖动的那一帧才插进来，要现排 42 个格子（含农历、节假日），
+/// 起步会顿一下，看起来就是「手指动了、格子还没跟上」。
+private struct MonthPager: View {
+    @Binding var month: LocalDate
+    let selection: LocalDate
+    let today: LocalDate
+    let minimum: LocalDate?
+    let weekStart: Int
+    let tint: Color
+    let width: CGFloat
+    let cellHeight: CGFloat
+    let showsLunar: Bool
+    let onPick: (LocalDate) -> Void
+
+    /// 拖动位移（负 = 往左拖，露出下个月）。
+    @State private var dragX: CGFloat = 0
+    /// 换页动画期间锁住手势，免得连拖两次打架。
+    @State private var paging = false
+    @State private var axis: SwipeAxis = .undecided
+
+    var body: some View {
+        ZStack {
+            grid(month.adding(months: -1).firstOfMonth)
+                .offset(x: dragX - width)
+            grid(month.adding(months: 1).firstOfMonth)
+                .offset(x: dragX + width)
+            grid(month)
+                .offset(x: dragX)
+        }
+        .frame(width: width)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.card))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.line))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .contentShape(RoundedRectangle(cornerRadius: 10))
+        .gesture(swipe)
+    }
+
+    private func grid(_ gridMonth: LocalDate) -> some View {
+        CalendarMonthGrid(month: gridMonth, weekStart: weekStart, selection: selection,
+                          today: today, minimum: minimum, tint: tint, width: width,
+                          cellHeight: cellHeight, showsLunar: showsLunar, onPick: onPick)
+            .equatable()
+    }
+
+    /// 横向拖动跟手；松手时看「按速度外推后的落点」决定翻不翻页，短距离划一下也能翻。
+    ///
+    /// 触发距离 5pt：格子本身是 42 个 Button，阈值大了手指得先空走一段才有反馈。
+    /// 5pt 仍在轻点的手抖范围内，点选日期不会误判成拖动。
+    private var swipe: some Gesture {
+        DragGesture(minimumDistance: 4)
+            .onChanged { value in
+                guard !paging else { return }
+                if axis == .undecided {
+                    let dx = abs(value.translation.width)
+                    let dy = abs(value.translation.height)
+                    guard max(dx, dy) >= 6 else { return }
+                    axis = dx >= dy ? .horizontal : .vertical
+                }
+                guard axis == .horizontal else { return }
+                dragX = max(-width, min(width, value.translation.width))
+            }
+            .onEnded { value in
+                let locked = axis
+                axis = .undecided
+                guard !paging, locked == .horizontal else { return }
+                let dx = value.translation.width
+                let predicted = abs(value.predictedEndTranslation.width) > abs(dx)
+                    ? value.predictedEndTranslation.width
+                    : dx
+                // 拖过小半个屏幕就一定翻页；没拖到再看甩出去的速度。
+                if dx <= -width * 0.5 || predicted <= -44 {
+                    page(by: 1)
+                } else if dx >= width * 0.5 || predicted >= 44 {
+                    page(by: -1)
+                } else {
+                    withAnimation(.easeOut(duration: 0.16)) { dragX = 0 }
+                }
+            }
+    }
+
+    /// 翻页：先把没走完的那段补完（旧月滑出、新月滑入），落位后再无动画地把月份换掉。
+    /// 换成新月份的瞬间画面像素和动画最后一帧完全一样，所以看不到跳变。
+    private func page(by months: Int) {
+        paging = true
+        // 已经滑了大半就短一点，刚过阈值就长一点，落位节奏跟手指走。
+        let left = abs(CGFloat(months) * -width - dragX) / max(width, 1)
+        withAnimation(.easeOut(duration: 0.10 + 0.12 * Double(left))) {
+            dragX = CGFloat(months) * -width
+        } completion: {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                month = month.adding(months: months).firstOfMonth
+                dragX = 0
+            }
+            paging = false
+        }
+    }
+}
+
+/// 一个月的完整格子（星期表头 + 6 行）。`inMonth` 以传入的月份为准，
+/// 所以它既画当前月，也画正在滑进来的隔壁月。
+///
+/// `Equatable`：拖动时父视图每帧都会重建这个值，但输入完全相同时 SwiftUI 会跳过 body，
+/// 不会重新排 42 个日期格、也不会重算农历 / 节假日。
+private struct CalendarMonthGrid: View, Equatable {
+    let month: LocalDate
+    let weekStart: Int
+    let selection: LocalDate
+    let today: LocalDate
+    let minimum: LocalDate?
+    let tint: Color
+    let width: CGFloat
+    let cellHeight: CGFloat
+    let showsLunar: Bool
+    let onPick: (LocalDate) -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.month == rhs.month && lhs.weekStart == rhs.weekStart
+            && lhs.selection == rhs.selection && lhs.today == rhs.today
+            && lhs.minimum == rhs.minimum && lhs.tint == rhs.tint && lhs.width == rhs.width
+            && lhs.cellHeight == rhs.cellHeight && lhs.showsLunar == rhs.showsLunar
+    }
+
+    var body: some View {
+        let days = CalendarView.gridDays(month: month, weekStart: weekStart)
+        // 一次取一份节假日集合，别让 42 个格子各自去加锁读一次。
+        let makeup = ChinaMakeup.days
+        return VStack(spacing: 2) {
+            HStack(spacing: 0) {
+                ForEach(0..<7, id: \.self) { index in
+                    let weekday = floorMod(index + weekStart, 7)
+                    Text(LocalDate.weekdayShortNames[weekday])
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(weekday == 0 || weekday == 6 ? Theme.weekend : Theme.subtext)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 20)
+                }
+            }
+            ForEach(0..<6, id: \.self) { row in
+                HStack(spacing: 0) {
+                    ForEach(0..<7, id: \.self) { column in
+                        let day = days[row * 7 + column]
+                        DayCell(day: day,
+                                inMonth: day.month == month.month,
+                                selected: day == selection,
+                                isToday: day == today,
+                                disabled: minimum.map { day < $0 } ?? false,
+                                makeup: makeup,
+                                cellHeight: cellHeight,
+                                showsLunar: showsLunar,
+                                tint: tint) {
+                            onPick(day)
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                }
+            }
+        }
+        .padding(6)
+        .frame(width: width)
+    }
+}
+
 private struct DayCell: View {
     let day: LocalDate
     let inMonth: Bool
     let selected: Bool
     let isToday: Bool
     let disabled: Bool
+    /// 节假日调休集合，由网格一次性取好传进来（避免每个格子各加一次锁）。
+    let makeup: Set<LocalDate>
+    let cellHeight: CGFloat
+    let showsLunar: Bool
     let tint: Color
     let action: () -> Void
     @State private var hovering = false
@@ -312,7 +559,7 @@ private struct DayCell: View {
 
     /// 法定节假日（工作日放假）标「休」，调休上班（周末上班）标「班」。
     private var badge: String? {
-        guard ChinaMakeup.days.contains(day) else { return nil }
+        guard makeup.contains(day) else { return nil }
         return weekend ? "班" : "休"
     }
 
@@ -328,12 +575,14 @@ private struct DayCell: View {
                     .font(.system(size: 13, weight: selected || isToday ? .bold : .medium))
                     .monospacedDigit()
                     .foregroundStyle(numberColor)
-                Text(lunar)
-                    .font(.system(size: 8.5))
-                    .foregroundStyle(selected ? Theme.onAccent.opacity(0.85) : Theme.fieldName)
-                    .lineLimit(1)
+                if showsLunar {
+                    Text(lunar)
+                        .font(.system(size: 8.5))
+                        .foregroundStyle(selected ? Theme.onAccent.opacity(0.85) : Theme.fieldName)
+                        .lineLimit(1)
+                }
             }
-            .frame(width: 38, height: 36)
+            .frame(width: 38, height: cellHeight)
             .background(RoundedRectangle(cornerRadius: 9).fill(fill))
             .overlay(RoundedRectangle(cornerRadius: 9)
                 .stroke(isToday && !selected ? tint : Color.clear, lineWidth: 1.3))

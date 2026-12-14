@@ -35,11 +35,11 @@ extension AppModel {
         do {
             let changes = try await command.execute(on: service)
             optimisticEdits.removeAll { $0.id == editID }
-            applyLocal(changes, forceReload: hasOptimistic)
+            await applyLocal(changes, forceReload: hasOptimistic)
             return true
         } catch {
             let failure = error as? OperationFailure
-            if let failure { applyLocal(failure.changes) }
+            if let failure { await applyLocal(failure.changes) }
             if OutboxPolicy.isTransient(error), enqueue(label, command, editID: hasOptimistic ? editID : nil) {
                 operationError = "「\(label)」暂时无法写入云端，已放进待同步队列，联网后会自动重试。"
                 return true
@@ -98,11 +98,11 @@ extension AppModel {
                 backgroundOperations -= 1
                 try? store.removeOutbox(entry.opID)
                 releaseQueuedEdit(entry.opID)
-                applyLocal(changes, forceReload: true)
+                await applyLocal(changes, forceReload: true)
             } catch {
                 backgroundOperations -= 1
                 let failure = error as? OperationFailure
-                if let failure { applyLocal(failure.changes) }
+                if let failure { await applyLocal(failure.changes) }
                 if failure?.needsSignIn == true {
                     // 保留队列，重新登录后再写。
                     expireSession()

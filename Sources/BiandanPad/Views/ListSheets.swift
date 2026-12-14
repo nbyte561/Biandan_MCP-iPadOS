@@ -29,7 +29,11 @@ struct ListEditorSheet: View {
         let swatchColor = ListColor(sortIndex: 0, colorIndex: colorIndex).color
         ThemedSheet(request.list == nil ? "新建分类" : "编辑分类",
                     subtitle: "分类会同步到你的便单账号",
-                    tag: ThemeTag(text: trimmed.isEmpty ? "未命名" : trimmed, color: swatchColor)) {
+                    tag: ThemeTag(text: trimmed.isEmpty ? "未命名" : trimmed, color: swatchColor),
+                    leading: [SheetAction("取消", role: .cancel) { dismiss() }],
+                    trailing: [SheetAction(request.list == nil ? "创建" : "保存", role: .primary,
+                                           disabled: saving || trimmed.isEmpty) { save() }],
+                    busy: saving) {
             InspectorSection("名称") {
                 TextField("", text: $name, prompt: Text("例如：工作"))
                     .themedField()
@@ -60,18 +64,7 @@ struct ListEditorSheet: View {
             }
 
             ThemedErrorText(message: model.operationError)
-        } footer: {
-            if saving { ProgressView().controlSize(.small) }
-            Spacer()
-            Button("取消") { dismiss() }
-                .buttonStyle(.themed)
-                .keyboardShortcut(.cancelAction)
-            Button(request.list == nil ? "创建" : "保存") { save() }
-                .buttonStyle(.themedPrimary)
-                .keyboardShortcut(.defaultAction)
-                .disabled(saving || trimmed.isEmpty)
         }
-        .frame(width: 440, height: 440)
         .onAppear { model.operationError = nil }
     }
 
@@ -114,11 +107,18 @@ struct ListDeleteSheet: View {
     @Environment(\.dismiss) private var dismiss
     let list: TodoList
     @State private var working = false
+    /// 分类里还有任务时：关掉是移回「未分类」，打开是连同任务一起删除。
+    @State private var deleteTasks = false
 
     var body: some View {
         let count = model.snapshot.tasks.values.filter { $0.id3 == list.id3 }.count
         ThemedSheet("删除分类", subtitle: list.displayName,
-                    tag: ThemeTag(text: "无法撤销", color: Theme.overdue)) {
+                    tag: ThemeTag(text: "无法撤销", color: Theme.overdue),
+                    leading: [SheetAction("取消", role: .cancel) { dismiss() }],
+                    trailing: [SheetAction("删除", role: .destructive, disabled: working) {
+                        run(deleteTasks: count > 0 && deleteTasks)
+                    }],
+                    busy: working) {
             InspectorSection("影响范围") {
                 HStack(spacing: 8) {
                     Circle().fill(list.swatch).frame(width: 10, height: 10)
@@ -130,31 +130,22 @@ struct ListDeleteSheet: View {
                 .padding(10)
             }
             if count > 0 {
-                Text("可以把任务移回「未分类」，也可以连同任务一起删除。")
+                // 两条路只留一条，用一开关代替原来底部并排的两个删除按钮（Apple 的
+                // 破坏性操作只在导航栏留一个红字按钮，选项放进表单里）。
+                InspectorSection("任务怎么处理") {
+                    ThemedRow("连同任务一起删除") { ThemedSwitch(isOn: $deleteTasks) }
+                }
+                Text(deleteTasks
+                     ? "分类里的 \(count) 个任务会一起删除，无法撤销。"
+                     : "分类里的 \(count) 个任务会移回「未分类」，不会丢失。")
                     .font(.system(size: 12))
-                    .foregroundStyle(Theme.subtext)
+                    .foregroundStyle(deleteTasks ? Theme.overdue : Theme.subtext)
             }
             Text("删除会同步到云端和其他设备。")
                 .font(.system(size: 11.5))
                 .foregroundStyle(Theme.overdue)
             ThemedErrorText(message: model.operationError)
-        } footer: {
-            if working { ProgressView().controlSize(.small) }
-            Spacer()
-            Button("取消") { dismiss() }
-                .buttonStyle(.themed)
-                .keyboardShortcut(.cancelAction)
-            if count > 0 {
-                Button("连同任务删除", role: .destructive) { run(deleteTasks: true) }
-                    .buttonStyle(.themedDestructive)
-                    .disabled(working)
-            }
-            Button(count > 0 ? "删除，任务移回未分类" : "删除") { run(deleteTasks: false) }
-                .buttonStyle(count > 0 ? .themedPrimary : .themedDestructive)
-                .keyboardShortcut(.defaultAction)
-                .disabled(working)
         }
-        .frame(width: 480, height: 320)
         .onAppear { model.operationError = nil }
     }
 

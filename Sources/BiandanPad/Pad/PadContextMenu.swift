@@ -1,35 +1,21 @@
 import SwiftUI
 
-// MARK: - 主题菜单：iPadOS 上的长按版本
+// MARK: - 主题面板组件
 //
-// 上游 macOS 版用右键（或 Control+点击）在鼠标位置弹出主题面板，靠 NSEvent 本地监听 + NSView 命中测试实现。
-// iPadOS 没有右键，这里改用「长按卡片」弹出同一个 ThemedMenuPanel：面板组件、配色、分组规则完全沿用
-// DESIGN.md 里的规范，只把触发方式和定位方式换成触屏逻辑。
+// 卡片 / 分类 / 象限的长按菜单已经改用系统的 `.contextMenu`（见 Views/CardMenus.swift）：
+// 触发、定位、关闭都交给 UIKit，长按和右键才能同时生效。
+// 这里只剩**面板**组件 —— 账户菜单、批量操作栏、卡片右下角的快捷操作这些「点按钮弹一块内容」
+// 的地方仍然用它们，配色与分组沿用 DESIGN.md 的规范。
 
-/// 长按弹出主题面板。`menu` 收到一个 close 回调，执行操作前先调用它收起面板。
-private struct PadContextMenuModifier<MenuContent: View>: ViewModifier {
-    let onOpen: (() -> Void)?
-    let menu: (@escaping () -> Void) -> MenuContent
-    @State private var open = false
-
-    func body(content: Content) -> some View {
-        content
-            .onLongPressGesture(minimumDuration: 0.35) {
-                onOpen?()
-                open = true
-            }
-            // iPad 上 popover 是真正的气泡；iPhone 上系统会自动降级成 sheet。
-            .popover(isPresented: $open, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
-                menu { open = false }
-                    .presentationCompactAdaptation(.popover)
-            }
-    }
+/// 长按面板可用的高度：由触发它的卡片在窗口里的位置算出来，面板据此封顶（超出就滚动）。
+private struct MenuMaxHeightKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 520
 }
 
-extension View {
-    func themedContextMenu<MenuContent: View>(onOpen: (() -> Void)? = nil,
-                                              @ViewBuilder menu: @escaping (_ close: @escaping () -> Void) -> MenuContent) -> some View {
-        modifier(PadContextMenuModifier(onOpen: onOpen, menu: menu))
+extension EnvironmentValues {
+    var menuMaxHeight: CGFloat {
+        get { self[MenuMaxHeightKey.self] }
+        set { self[MenuMaxHeightKey.self] = newValue }
     }
 }
 
@@ -44,11 +30,15 @@ func afterMenuCloses(_ body: @escaping @MainActor () -> Void) {
 // MARK: - 面板组件
 
 /// 弹出面板外框：可选的标题（左侧色条）+ 分组卡片。
+///
+/// 高度跟内容走，但封顶在窗口内：菜单里放得下就原样铺开，放不下（卡片在窗口下半屏时）
+/// 就滚动 —— 否则最底下那排图标按钮（删除）会被窗口边裁掉，根本点不到。
 struct ThemedMenuPanel<Content: View>: View {
     let title: String?
     let subtitle: String?
     let tint: Color
     let content: Content
+    @Environment(\.menuMaxHeight) private var menuMaxHeight
 
     init(title: String? = nil, subtitle: String? = nil, tint: Color = Theme.accent,
          @ViewBuilder content: () -> Content) {
@@ -82,12 +72,57 @@ struct ThemedMenuPanel<Content: View>: View {
                 .padding(.horizontal, 2)
                 .padding(.bottom, 2)
             }
-            content
+            MenuScrollBody(maxHeight: max(240, min(menuMaxHeight, PadWindow.height - 120))) {
+                VStack(alignment: .leading, spacing: 8) { content }
+            }
         }
         .padding(10)
         .frame(width: 270)
         .popoverBackground(Theme.panel)
     }
+}
+
+/// 菜单内容区：矮的时候按内容高度，超过上限就自己滚。
+private struct MenuScrollBody<Content: View>: View {
+    let maxHeight: CGFloat
+    let content: Content
+    @State private var contentHeight: CGFloat = 0
+
+    init(maxHeight: CGFloat, @ViewBuilder content: () -> Content) {
+        self.maxHeight = maxHeight
+        self.content = content()
+    }
+
+    var body: some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            content.background {
+                GeometryReader { proxy in
+                    Color.clear.preference(key: MenuContentHeightKey.self, value: proxy.size.height)
+                }
+            }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        // 先按 0 量一次内容高度，量到之后再决定要不要封顶（0 时不设高度，避免先闪一帧空白）。
+        .frame(height: contentHeight > 0 ? min(contentHeight, maxHeight) : nil)
+        .onPreferenceChange(MenuContentHeightKey.self) { contentHeight = $0 }
+        // 装不下时底部淡出，提示下面还有（否则用户以为菜单就这些）。
+        .mask {
+            if contentHeight > maxHeight {
+                LinearGradient(stops: [.init(color: .black, location: 0),
+                                       .init(color: .black, location: 0.9),
+                                       .init(color: .clear, location: 1)],
+                               startPoint: .top, endPoint: .bottom)
+            } else {
+                Rectangle()
+            }
+        }
+
+    }
+}
+
+private struct MenuContentHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
 /// 一组菜单行，放在白色卡片里。
@@ -203,7 +238,7 @@ struct QuadrantMiniGrid: View {
     }
 }
 
-// MARK: - 任务卡片的菜单面板
+// MARK: - 快捷操作条 / 批量操作栏里的小控件
 
 /// 小号胶囊按钮（菜单里的快捷改期）。
 struct ThemedMenuChip: View {
@@ -258,224 +293,5 @@ struct ThemedMenuIconButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-    }
-}
-
-struct OccurrenceContextMenu: View {
-    @Environment(AppModel.self) private var model
-    let item: OccurrenceItem
-    let close: () -> Void
-
-    private func run(_ action: @escaping @MainActor () async -> Void) {
-        close()
-        Task { @MainActor in await action() }
-    }
-
-    /// 下一个周一（今天是周一时取下周一）。
-    static func nextMonday(after day: LocalDate) -> LocalDate {
-        let weekday = Calendar(identifier: .gregorian).component(.weekday, from: day.date()) // 1 = 周日，2 = 周一
-        let offset = (9 - weekday) % 7
-        return day.adding(days: offset == 0 ? 7 : offset)
-    }
-
-    /// 快捷改期：保留原来的持续天数和时刻。重复任务只改这一次（脱离系列）。
-    private func moveDate(to day: LocalDate) {
-        var span = 0
-        if !item.task.undated, let start = item.occurrence.startDate, let end = item.occurrence.endDate {
-            span = max(start.days(to: end), 0)
-        }
-        let end = day.adding(days: span)
-        let target = item
-        run { await model.reschedule(target, start: day, end: end, startTime: nil, endTime: nil) }
-    }
-
-    var body: some View {
-        let task = item.task
-        let subtitle = item.scheduleText(today: model.today) + (task.isRepeating ? " · " + RuleSummary.describe(task) : "")
-        ThemedMenuPanel(title: task.taskTitle.isEmpty ? "（无标题）" : task.taskTitle, subtitle: subtitle,
-                        tint: task.quadrant.tint) {
-            statusGroup
-            if item.status == .pending {
-                rescheduleSection
-            }
-            ThemedMenuCaption("移到象限")
-            QuadrantMiniGrid(current: task.quadrant) { quadrant in
-                let id = item.id
-                run { await model.moveToQuadrant(occurrenceID: id, quadrant) }
-            }
-            listSection
-            toolbar
-        }
-    }
-
-    // MARK: 状态
-
-    @ViewBuilder
-    private var statusGroup: some View {
-        let progress = item.progress
-        ThemedMenuGroup {
-            switch item.status {
-            case .pending:
-                ThemedMenuRow(icon: "checkmark", title: "完成本次", tint: Theme.done) {
-                    run { await model.toggleCompletion(item) }
-                }
-                ThemedMenuSeparator()
-                ThemedMenuRow(icon: "slash.circle", title: "放弃本次", tint: Theme.subtext) {
-                    run { await model.abandon(item) }
-                }
-                if progress.completedCount > 0 {
-                    ThemedMenuSeparator()
-                    ThemedMenuRow(icon: "arrow.counterclockwise", title: "清零进度",
-                                  detail: "已完成 \(progress.completedCount) / \(progress.targetCount)",
-                                  tint: Theme.accent) {
-                        run { await model.reopen(item) }
-                    }
-                }
-            case .completed:
-                ThemedMenuRow(icon: "arrow.uturn.backward", title: "撤销完成", tint: Theme.accent) {
-                    run { await model.toggleCompletion(item) }
-                }
-            case .abandoned:
-                ThemedMenuRow(icon: "arrow.uturn.backward", title: "恢复", tint: Theme.accent) {
-                    run { await model.toggleCompletion(item) }
-                }
-            }
-        }
-    }
-
-    // MARK: 快捷改期
-
-    private var rescheduleSection: some View {
-        let task = item.task
-        let today = model.today
-        let current: LocalDate? = task.undated ? nil : item.occurrence.startDate
-        let all = [DateChoice(id: "今天", day: today),
-                   DateChoice(id: "明天", day: today.adding(days: 1)),
-                   DateChoice(id: "下周一", day: Self.nextMonday(after: today))]
-        let choices = all.filter { $0.day != current }
-        let canClear = !task.isRepeating && !task.undated
-        let taskID = task.id1
-        return VStack(alignment: .leading, spacing: 6) {
-            ThemedMenuCaption(task.isRepeating ? "改期（只改这一次）" : "改期")
-            HStack(spacing: 6) {
-                ForEach(choices) { choice in
-                    ThemedMenuChip(title: choice.id, tint: Theme.accent) {
-                        moveDate(to: choice.day)
-                    }
-                }
-                if canClear {
-                    ThemedMenuChip(title: "无日期", tint: Theme.subtext) {
-                        run { await model.clearSchedule(taskID) }
-                    }
-                }
-            }
-        }
-    }
-
-    // MARK: 待办单
-
-    private var listSection: some View {
-        let lists = model.snapshot.lists
-        let current = item.task.id3
-        return VStack(alignment: .leading, spacing: 8) {
-            ThemedMenuCaption("移到分类")
-            ThemedMenuGroup {
-                if lists.count > 5 {
-                    ScrollView { listRows(lists, current: current) }
-                        .frame(height: 170)
-                } else {
-                    listRows(lists, current: current)
-                }
-                ThemedMenuSeparator()
-                ThemedMenuRow(icon: "plus", title: "新建分类…", tint: Theme.accent) {
-                    close()
-                    afterMenuCloses { model.listEditor = ListEditorRequest(list: nil) }
-                }
-            }
-        }
-    }
-
-    private func listRows(_ lists: [TodoList], current: String) -> some View {
-        let taskID = item.task.id1
-        return VStack(spacing: 0) {
-            ForEach(lists) { list in
-                ThemedMenuListRow(color: list.swatch, title: list.displayName, selected: list.id3 == current) {
-                    run { await model.moveTask(taskID, to: list.id3) }
-                }
-            }
-        }
-    }
-
-    // MARK: 底部图标栏
-
-    private var toolbar: some View {
-        let task = item.task
-        let target = item
-        return HStack(spacing: 0) {
-            ThemedMenuIconButton(icon: task.collected ? "star.slash" : "star",
-                                 title: task.collected ? "取消收藏" : "收藏", tint: Theme.accent) {
-                run { await model.updateTask(task.id1, collected: !task.collected) }
-            }
-            ThemedMenuIconButton(icon: "repeat", title: task.isRepeating ? "重复规则" : "设为重复",
-                                 tint: Quadrant.notImportantUrgent.tint) {
-                close()
-                afterMenuCloses { model.recurrenceRequest = task }
-            }
-            ThemedMenuIconButton(icon: "doc.on.doc", title: "复制标题", tint: Theme.subtext) {
-                close()
-                Platform.copy(task.taskTitle)
-            }
-            ThemedMenuIconButton(icon: "trash", title: "删除", tint: Theme.overdue, destructive: true) {
-                close()
-                afterMenuCloses { model.deleteRequest = target }
-            }
-        }
-        .themedCard()
-    }
-}
-
-private struct DateChoice: Identifiable {
-    let id: String
-    let day: LocalDate
-}
-
-// MARK: - 侧栏待办单的菜单面板
-
-struct ListContextMenu: View {
-    @Environment(AppModel.self) private var model
-    let list: TodoList
-    let close: () -> Void
-
-    var body: some View {
-        let count = model.counts.perList[list.id3] ?? 0
-        ThemedMenuPanel(title: list.displayName, subtitle: "\(count) 条待完成", tint: list.swatch) {
-            ThemedMenuGroup {
-                ThemedMenuRow(icon: "plus", title: "在此新建任务", tint: Theme.accent) {
-                    close()
-                    afterMenuCloses {
-                        var preset = NewTaskPreset()
-                        preset.listID = list.id3
-                        preset.date = model.today
-                        model.newTaskPreset = preset
-                    }
-                }
-            }
-            if list.isDefault {
-                ThemedMenuCaption("「未分类」不能改名或删除")
-            } else {
-                ThemedMenuGroup {
-                    ThemedMenuRow(icon: "pencil", title: "编辑名称和颜色…", tint: Quadrant.notImportantUrgent.tint) {
-                        close()
-                        afterMenuCloses { model.listEditor = ListEditorRequest(list: list) }
-                    }
-                }
-                ThemedMenuGroup {
-                    ThemedMenuRow(icon: "trash", title: "删除分类…", tint: Theme.overdue, destructive: true) {
-                        close()
-                        afterMenuCloses { model.listDeleteRequest = list }
-                    }
-                }
-            }
-        }
     }
 }

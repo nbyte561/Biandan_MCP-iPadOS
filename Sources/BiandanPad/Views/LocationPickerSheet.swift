@@ -58,7 +58,14 @@ struct LocationPickerSheet: View {
 
     var body: some View {
         ThemedSheet("在地图上选点", subtitle: "搜索地点或直接点击地图，选好后回到检查器点「保存地点」",
-                    tag: ThemeTag(text: pin == nil ? "未选点" : "已选点", color: Theme.accent)) {
+                    tag: ThemeTag(text: pin == nil ? "未选点" : "已选点", color: Theme.accent),
+                    leading: [SheetAction("取消", role: .cancel) { dismiss() }],
+                    trailing: [SheetAction("使用这个地点", role: .primary, disabled: pin == nil) {
+                        guard let pin else { return }
+                        onPick(PickedLocation(name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+                                              latitude: pin.latitude, longitude: pin.longitude))
+                        dismiss()
+                    }]) {
             HStack(spacing: 8) {
                 TextField("", text: $query, prompt: Text("搜索地点，例如：公司、上海虹桥站"))
                     .themedField()
@@ -128,22 +135,7 @@ struct LocationPickerSheet: View {
             Text("中国大陆的 Apple 地图使用 GCJ-02 坐标，与便单一致，选到的坐标原样保存。海外地点为 WGS-84。")
                 .font(.system(size: 11))
                 .foregroundStyle(Theme.subtext)
-        } footer: {
-            Spacer()
-            Button("取消") { dismiss() }
-                .buttonStyle(.themed)
-                .keyboardShortcut(.cancelAction)
-            Button("使用这个地点") {
-                guard let pin else { return }
-                onPick(PickedLocation(name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-                                      latitude: pin.latitude, longitude: pin.longitude))
-                dismiss()
-            }
-            .buttonStyle(.themedPrimary)
-            .keyboardShortcut(.defaultAction)
-            .disabled(pin == nil)
         }
-        .frame(width: 580, height: 720)
     }
 
     private func choose(_ item: MKMapItem) {

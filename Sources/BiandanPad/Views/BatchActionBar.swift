@@ -229,7 +229,7 @@ struct BatchActionBar: View {
         let today = model.today
         let choices = [BatchDateChoice(id: "今天", day: today),
                        BatchDateChoice(id: "明天", day: today.adding(days: 1)),
-                       BatchDateChoice(id: "下周一", day: OccurrenceContextMenu.nextMonday(after: today))]
+                       BatchDateChoice(id: "下周一", day: LocalDate.nextMonday(after: today))]
         return ThemedMenuPanel(title: "批量改期", subtitle: "只改待完成的任务；重复任务只改这一次") {
             HStack(spacing: 6) {
                 ForEach(choices) { choice in
@@ -285,7 +285,11 @@ struct BatchDeleteSheet: View {
     var body: some View {
         let items = model.batchItems
         let repeating = items.filter { $0.task.isRepeating }.count
-        ThemedSheet("删除 \(items.count) 项任务", tag: ThemeTag(text: "无法撤销", color: Theme.overdue)) {
+        ThemedSheet("删除 \(items.count) 项任务", tag: ThemeTag(text: "无法撤销", color: Theme.overdue),
+                    leading: [SheetAction("取消", role: .cancel) { dismiss() }],
+                    trailing: [SheetAction("删除", role: .destructive,
+                                           disabled: working || items.isEmpty) { confirm() }],
+                    busy: working) {
             InspectorSection("影响范围") {
                 HStack(spacing: 6) {
                     Image(systemName: "info.circle").foregroundStyle(Theme.subtext)
@@ -300,18 +304,7 @@ struct BatchDeleteSheet: View {
                 .font(.system(size: 11.5))
                 .foregroundStyle(Theme.overdue)
             ThemedErrorText(message: model.operationError)
-        } footer: {
-            if working { ProgressView().controlSize(.small) }
-            Spacer()
-            Button("取消") { dismiss() }
-                .buttonStyle(.themed)
-                .keyboardShortcut(.cancelAction)
-            Button("删除 \(items.count) 项", role: .destructive) { confirm() }
-                .buttonStyle(.themedDestructive)
-                .keyboardShortcut(.defaultAction)
-                .disabled(working || items.isEmpty)
         }
-        .frame(width: 440, height: 300)
         .onAppear { model.operationError = nil }
     }
 

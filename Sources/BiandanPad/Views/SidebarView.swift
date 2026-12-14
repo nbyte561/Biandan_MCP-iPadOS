@@ -66,8 +66,8 @@ struct SidebarView: View {
                     .badge(counts.perList[list.id3] ?? 0)
                     // 把任务卡片拖到待办单上即可移动（多选时整批移动）。
                     .sidebarDrop(.list(list.id3), model: model)
-                    .themedContextMenu { close in
-                        ListContextMenu(list: list, close: close).environment(model)
+                    .contextMenu {
+                        ListMenu(model: model, list: list)
                     }
                     // ForEach 按分类编号（String）给行加隐式标签，与选中值类型不符，必须显式标注。
                     .tag(SidebarItem.list(list.id3))

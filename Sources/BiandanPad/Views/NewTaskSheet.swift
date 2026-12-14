@@ -93,9 +93,12 @@ struct NewTaskSheet: View {
     private var trimmedTitle: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
-        ThemedSheet("新建任务", subtitle: "保存后同步到你的便单账号，手机和其他设备都能看到",
+        ThemedSheet("新建任务",
                     tag: ThemeTag(text: quadrant.title, color: quadrant.tint),
-                    headerFill: quadrant.fill, titleColor: quadrant.titleColor) {
+                    leading: [SheetAction("取消", role: .cancel) { dismiss() }],
+                    trailing: [SheetAction("创建", role: .primary,
+                                           disabled: trimmedTitle.isEmpty || saving) { save() }],
+                    busy: saving) {
             InspectorSection("内容") {
                 VStack(alignment: .leading, spacing: 8) {
                     TextField("", text: $title, prompt: Text("要做什么？"))
@@ -198,18 +201,7 @@ struct NewTaskSheet: View {
             }
 
             ThemedErrorText(message: model.operationError)
-        } footer: {
-            if saving { ProgressView().controlSize(.small) }
-            Spacer()
-            Button("取消") { dismiss() }
-                .buttonStyle(.themed)
-                .keyboardShortcut(.cancelAction)
-            Button("创建") { save() }
-                .buttonStyle(.themedPrimary)
-                .keyboardShortcut(.defaultAction)
-                .disabled(trimmedTitle.isEmpty || saving)
         }
-        .frame(width: 520, height: 660)
         // 开始日期晚于结束日期时，结束日期跟着移。
         .onChange(of: startDay) { _, newValue in
             if endDay < newValue { endDay = newValue }
@@ -293,11 +285,13 @@ struct DeleteTaskSheet: View {
     @State private var working = false
 
     var body: some View {
-        let quadrant = item.task.quadrant
         ThemedSheet("删除任务",
                     subtitle: item.task.taskTitle.isEmpty ? "（无标题）" : item.task.taskTitle,
                     tag: ThemeTag(text: "无法撤销", color: Theme.overdue),
-                    headerFill: quadrant.fill, titleColor: quadrant.titleColor) {
+                    leading: [SheetAction("取消", role: .cancel) { dismiss() }],
+                    trailing: [SheetAction("删除", role: .destructive,
+                                           disabled: working || loading || plan == nil) { confirm() }],
+                    busy: working) {
             if item.task.isRepeating {
                 InspectorSection("删除范围") {
                     ThemedChoiceList(selection: $scope,
@@ -334,18 +328,7 @@ struct DeleteTaskSheet: View {
                 .foregroundStyle(Theme.overdue)
 
             ThemedErrorText(message: model.operationError)
-        } footer: {
-            if working { ProgressView().controlSize(.small) }
-            Spacer()
-            Button("取消") { dismiss() }
-                .buttonStyle(.themed)
-                .keyboardShortcut(.cancelAction)
-            Button("删除", role: .destructive) { confirm() }
-                .buttonStyle(.themedDestructive)
-                .keyboardShortcut(.defaultAction)
-                .disabled(working || loading || plan == nil)
         }
-        .frame(width: 440, height: item.task.isRepeating ? 440 : 330)
         .onAppear { model.operationError = nil }
         .task(id: scope) { await refresh() }
     }

@@ -20,7 +20,13 @@ struct BiandanPadApp: App {
                 .tint(Theme.accent)
                 .task {
                     if DemoFlags.enabled || model.demoMode { DemoData.seedIfEmpty(into: model) }
+                    #if DEBUG
+                    if let count = DebugBulk.requestedCount { await DebugBulk.seedIfNeeded(into: model, count: count) }
+                    #endif
                     await model.bootstrap()
+                    #if DEBUG
+                    if DebugBulk.watchStalls { StallWatch.start(seconds: 6) }
+                    #endif
                 }
         }
     }
@@ -35,6 +41,7 @@ struct PadRootView: View {
     @State private var settingsShown = false
     @State private var shareURL: ShareItem?
     @State private var importingFile = false
+    @State private var livePreviewShown = false
 
     var body: some View {
         ZStack {
@@ -72,6 +79,10 @@ struct PadRootView: View {
                 .environment(model)
                 .presentationBackground(Theme.background)
         }
+        .sheet(isPresented: $livePreviewShown) {
+            LiveActivityPreviewSheet()
+                .presentationBackground(.clear)
+        }
         .sheet(item: $shareURL) { item in
             PadShareSheet(url: item.url)
                 .presentationDetents([.medium, .large])
@@ -88,6 +99,7 @@ struct PadRootView: View {
             PadAuthBrowser.presenter = { url in authItem = AuthItem(url: url) }
             applyDebugSelectionIfRequested()
             applyDebugSheetIfRequested()
+            applyDebugMenuIfRequested()
         }
         .onReceive(NotificationCenter.default.publisher(for: PadSystemUI.openSettings)) { _ in
             settingsShown = true
@@ -141,10 +153,66 @@ extension PadRootView {
     @MainActor
     private func applyDebugSheetIfRequested() {
         guard let raw = ProcessInfo.processInfo.environment["BIANDAN_PAD_SHEET"], !raw.isEmpty else { return }
-        switch raw {
-        case "settings": settingsShown = true
-        case "newtask": model.newTaskPreset = model.makeNewTaskPreset()
-        default: break
+        // 等 bootstrap 把窗口铺好再弹，onAppear 当下 present 会被系统丢掉。
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            switch raw {
+            case "settings": settingsShown = true
+            case "livepreview": livePreviewShown = true
+            case "newtask": model.newTaskPreset = model.makeNewTaskPreset()
+            case "delete":
+                model.setMode(.list); model.sidebarSelection = .all
+                if let occ = model.snapshot.occurrences.first,
+                   let item = model.snapshot.item(occurrenceID: occ.id2) {
+                    model.deleteRequest = item
+                }
+            case "listeditor": model.listEditor = ListEditorRequest(list: nil)
+            case "listdelete":
+                if let list = model.snapshot.lists.first { model.listDeleteRequest = list }
+            case "signout": model.signOutRequested = true
+            case "focusnew": model.focusEditor = FocusEditorRequest()
+            case "batchdelete":
+                model.setMode(.list); model.sidebarSelection = .all
+                model.multiSelection = Set(model.snapshot.occurrences.prefix(2).map(\.id2))
+                model.batchDeleteRequested = true
+            case "recurrence":
+                model.setMode(.list); model.sidebarSelection = .all
+                if let occ = model.snapshot.occurrences.first { model.recurrenceRequest = model.snapshot.tasks[occ.id1] }
+            default: break
+            }
+        }
+    }
+}
+
+extension PadRootView {
+    /// 截图/排查用：模拟器注入不了长按和右键，这里直接把菜单里的动作跑一遍。
+    /// 菜单本身是系统的 `.contextMenu`，没有程序化弹出的入口（`BIANDAN_PAD_MENU` 因此下线），
+    /// 要验菜单样式只能用手/触控板在真机或模拟器上长按。
+    /// - `BIANDAN_PAD_ACTION=focus|live|abandon|delete`：直接对第一张待办执行对应动作
+    @MainActor
+    private func applyDebugMenuIfRequested() {
+        let env = ProcessInfo.processInfo.environment
+        guard let actionRaw = env["BIANDAN_PAD_ACTION"] else { return }
+        Task { @MainActor in
+            // 等首屏和同步落定，卡片真正铺出来。
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            model.setMode(.list); model.sidebarSelection = .today
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            let pending = model.items(for: .today).filter { $0.status == .pending }
+            guard let first = pending.first else {
+                model.operationError = "调试：当前没有待完成的待办"
+                return
+            }
+            switch actionRaw {
+            case "focus":
+                model.startPomodoro(minutes: model.pomodoroMinutes, item: first)
+                model.showPomodoro = true
+            case "live": await model.startLiveActivity(for: first)
+            case "abandon": await model.abandon(first)
+            case "delete": model.deleteRequest = first
+            default: break
+            }
+            print("[biandan] debug action \(actionRaw) → \(first.task.taskTitle)")
         }
     }
 }

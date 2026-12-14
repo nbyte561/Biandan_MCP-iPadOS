@@ -57,16 +57,20 @@ extension AppModel {
         do {
             let (value, changes) = try await operation(service)
             optimisticEdits.removeAll { $0.id == editID }
-            applyLocal(changes, forceReload: hasOptimistic)
+            await applyLocal(changes, forceReload: hasOptimistic)
             if !background { operationError = nil }
             return value
         } catch let failure as OperationFailure {
             optimisticEdits.removeAll { $0.id == editID }
-            applyLocal(failure.changes, forceReload: hasOptimistic)
-            if failure.needsSignIn {
+            await applyLocal(failure.changes, forceReload: hasOptimistic)
+            // 示例模式下没有云端，删 / 改这类要联网的动作会拿到「需要重新授权」。
+            // 那种情况别真把人踢回登录页（会把示例模式一起关掉），只报个错。
+            if failure.needsSignIn && !isDemo {
                 expireSession()
             } else {
-                operationError = Self.failureText(label, failure.message, reverted: hasOptimistic)
+                operationError = isDemo && failure.needsSignIn
+                    ? "示例数据只存在本机，这个操作需要登录华为账号后才能用于云端。"
+                    : Self.failureText(label, failure.message, reverted: hasOptimistic)
             }
             return nil
         } catch {
@@ -91,10 +95,16 @@ extension AppModel {
         "\(label)失败" + (reverted ? "，已恢复原状态" : "") + "：\(message)"
     }
 
-    func applyLocal(_ changes: ChangeSet, forceReload: Bool = false) {
+    /// 把云端刚返回的变化写进本机库，然后重读快照。
+    ///
+    /// 写库也挪到后台：一次写入要落盘（fsync），磁盘忙的时候能在主线程上卡住好几秒。
+    func applyLocal(_ changes: ChangeSet, forceReload: Bool = false) async {
         if !changes.isEmpty {
             do {
-                try store.applyChanges(changes)
+                let store = self.store
+                try await Task.detached(priority: .userInitiated) {
+                    try store.applyChanges(changes)
+                }.value
             } catch {
                 operationError = "写入本地数据库失败：\(error.localizedDescription)"
             }
@@ -451,6 +461,8 @@ extension AppModel {
         prepared.chinaMakeup = chinaMakeup
         let final = prepared
         guard let result = await perform("新建任务", { try await $0.createTask(final) }) else { return false }
+        // 等新快照贴上来再选中，否则选中会被下一轮重读的「实例不存在」校验清掉。
+        await reloadSnapshotAndWait()
         selectedFocusID = nil
         selectedOccurrenceID = result.occurrenceID
         noteConflicts(for: final, createdID: result.occurrenceID)

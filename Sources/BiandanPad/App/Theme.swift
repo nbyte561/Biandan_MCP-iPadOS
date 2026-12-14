@@ -91,6 +91,9 @@ enum Theme {
     // MARK: 强调色
 
     static let accent = Color.adaptive(0xF5B800, dark: 0xFFC61A)
+    /// 强调色当文字用（导航栏上的「创建」「保存」）。浅色下的 accent 直接当文字太淡，
+    /// 压暗到 0xB07D00 才能保住对比度；深色下仍用亮黄。
+    static let accentText = Color.adaptive(0xB07D00, dark: 0xFFC61A)
     /// 多选卡片的浅黄底色（配合 accent 描边）。
     static let selectionFill = Color.adaptive(0xFFF4CC, dark: 0x3B2F0D)
     static let huawei = Color.adaptive(0xCE0E2D, dark: 0xD93A50)

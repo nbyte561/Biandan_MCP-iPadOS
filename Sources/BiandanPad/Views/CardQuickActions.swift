@@ -62,7 +62,7 @@ struct CardQuickActions: View {
         let current: LocalDate? = task.undated ? nil : item.occurrence.startDate
         let all = [QuickDate(id: "今天", day: today),
                    QuickDate(id: "明天", day: today.adding(days: 1)),
-                   QuickDate(id: "下周一", day: OccurrenceContextMenu.nextMonday(after: today))]
+                   QuickDate(id: "下周一", day: LocalDate.nextMonday(after: today))]
         let choices = all.filter { $0.day != current }
         let canClear = !task.isRepeating && !task.undated
         let target = item

@@ -13,6 +13,21 @@ enum DebugFlags {
     }
 }
 
+/// 排查用：`BIANDAN_PAD_PERF=1` 时把关键路径耗时打到控制台（正式版什么都不打）。
+///
+/// 用来量启动、每次改数据后的整库重读有多贵，不要留在业务逻辑里当日志用。
+enum PerfTrace {
+    static let enabled = ProcessInfo.processInfo.environment["BIANDAN_PAD_PERF"] == "1"
+
+    @inline(__always)
+    static func now() -> CFAbsoluteTime { CFAbsoluteTimeGetCurrent() }
+
+    static func log(_ label: @autoclosure () -> String, since start: CFAbsoluteTime) {
+        guard enabled else { return }
+        print(String(format: "[PERF] %.1fms %@", (CFAbsoluteTimeGetCurrent() - start) * 1000, label()))
+    }
+}
+
 #if DEBUG
 extension AppModel {
     /// 仅 Debug：设了环境变量 BIANDAN_DEBUG_SELECT=标题片段 时，启动后自动选中第一个匹配的待办并打开检查器，

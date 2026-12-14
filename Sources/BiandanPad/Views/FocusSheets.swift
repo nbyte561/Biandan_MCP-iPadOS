@@ -44,7 +44,11 @@ struct FocusEditorSheet: View {
     var body: some View {
         ThemedSheet(isNew ? "补记专注" : "编辑专注记录",
                     subtitle: isNew ? "记录一段已经完成的专注，会同步到你的便单账号" : "可以修改标题和好坏番茄数",
-                    tag: ThemeTag(text: "\(minutes) 分钟", color: Theme.accent)) {
+                    tag: ThemeTag(text: "\(minutes) 分钟", color: Theme.accent),
+                    leading: [SheetAction("取消", role: .cancel) { dismiss() }],
+                    trailing: [SheetAction(isNew ? "补记" : "保存", role: .primary,
+                                           disabled: saving || endsInFuture || !minutesValid) { save() }],
+                    busy: saving) {
             InspectorSection("时间 · time / minutes") {
                 if isNew {
                     newTimeRows
@@ -72,18 +76,7 @@ struct FocusEditorSheet: View {
                     .foregroundStyle(Theme.overdue)
             }
             ThemedErrorText(message: model.operationError)
-        } footer: {
-            if saving { ProgressView().controlSize(.small) }
-            Spacer()
-            Button("取消") { dismiss() }
-                .buttonStyle(.themed)
-                .keyboardShortcut(.cancelAction)
-            Button(isNew ? "补记" : "保存") { save() }
-                .buttonStyle(.themedPrimary)
-                .keyboardShortcut(.defaultAction)
-                .disabled(saving || endsInFuture || !minutesValid)
         }
-        .frame(width: 460, height: isNew ? 560 : 440)
         .onAppear { model.operationError = nil }
     }
 
@@ -152,7 +145,10 @@ struct FocusDeleteSheet: View {
     var body: some View {
         let title = record.parsedLog.eventTitle
         ThemedSheet("删除专注记录", subtitle: title.isEmpty ? "未命名专注" : title,
-                    tag: ThemeTag(text: "无法撤销", color: Theme.overdue)) {
+                    tag: ThemeTag(text: "无法撤销", color: Theme.overdue),
+                    leading: [SheetAction("取消", role: .cancel) { dismiss() }],
+                    trailing: [SheetAction("删除", role: .destructive, disabled: working) { remove() }],
+                    busy: working) {
             InspectorSection("记录") {
                 Text(verbatim: FocusText.summary(record))
                     .font(.system(size: 12.5))
@@ -164,18 +160,7 @@ struct FocusDeleteSheet: View {
                 .font(.system(size: 11.5))
                 .foregroundStyle(Theme.overdue)
             ThemedErrorText(message: model.operationError)
-        } footer: {
-            if working { ProgressView().controlSize(.small) }
-            Spacer()
-            Button("取消") { dismiss() }
-                .buttonStyle(.themed)
-                .keyboardShortcut(.cancelAction)
-            Button("删除", role: .destructive) { remove() }
-                .buttonStyle(.themedDestructive)
-                .keyboardShortcut(.defaultAction)
-                .disabled(working)
         }
-        .frame(width: 420, height: 320)
         .onAppear { model.operationError = nil }
     }
 

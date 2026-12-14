@@ -1,3 +1,5 @@
+import ActivityKit
+import BiandanLive
 import Foundation
 import Observation
 
@@ -477,11 +479,17 @@ final class AppModel {
     var pomodoro: PomodoroSession?
     @ObservationIgnored var pomodoroTicker: Task<Void, Never>?
     var showPomodoro = false
+    /// 正挂在锁定屏幕上的实时活动；nil 表示当前没有（见 AppModel+LiveActivity.swift）。
+    var liveActivity: Activity<TaskActivityAttributes>?
     /// 番茄钟时长（分钟），会记住。
     var pomodoroMinutes: Int = (UserDefaults.standard.object(forKey: DefaultsKey.pomodoroMinutes) as? Int) ?? 25 {
         didSet { UserDefaults.standard.set(pomodoroMinutes, forKey: DefaultsKey.pomodoroMinutes) }
     }
     let reminders = ReminderScheduler()
+    /// 整库重读的后台任务：同一时刻只跑一个，期间的请求合并成「再读一次」。
+    @ObservationIgnored private var snapshotReloadTask: Task<Void, Never>?
+    /// 重读请求计数：读到一半又来人改数据时，读完再补读一次，保证贴上去的是最新结果。
+    @ObservationIgnored private var snapshotReloadWanted = 0
     /// 由界面注册的「打开主窗口」动作（SwiftUI openWindow）。
     @ObservationIgnored var openMainWindow: (() -> Void)?
     @ObservationIgnored var revealObserver: NSObjectProtocol?
@@ -499,6 +507,8 @@ final class AppModel {
         }
         engine = SyncEngine(client: SyncAPIClient(tokens: tokens), store: store)
         service = BiandanService(cloud: SyncAPIClient(tokens: tokens), store: store)
+        // 重启后把还挂在锁屏上的实时活动接回来，否则界面上会以为没有。
+        liveActivity = Activity<TaskActivityAttributes>.activities.first
     }
 
     // MARK: - 启动
@@ -506,6 +516,8 @@ final class AppModel {
     func bootstrap() async {
         guard !bootstrapped else { return }
         bootstrapped = true
+        let started = PerfTrace.now()
+        defer { PerfTrace.log("bootstrap 首屏前同步段", since: started) }
         FloatingBallController.shared.apply(model: self)
         if DebugFlags.offline {
             // 仅 Debug 排查：不读钥匙串、不联网、不启 MCP、不排提醒，只用本地库显示主界面。
@@ -703,7 +715,8 @@ final class AppModel {
                 Task { @MainActor in self.updateProgress(message) }
             }
             lastSyncedAt = report.finishedAt
-            reloadSnapshot()
+            // 同步刚写了几千条记录，等新快照贴上来再按它记账。
+            await reloadSnapshotAndWait()
             autoBackupIfNeeded()
             syncThrottle.recordSuccess(at: report.finishedAt,
                                        records: snapshot.lists.count + snapshot.tasks.count
@@ -747,22 +760,75 @@ final class AppModel {
         }
     }
 
+    /// 从本机库重读整份快照。
+    ///
+    /// 读库 + JSON 解析都在后台线程做，主线程只把结果贴到 `snapshot` 上。
+    /// 之前在 MainActor 里同步读：库里几千条实例时启动、每次改数据都要卡住主线程，
+    /// 而 GRDB 的队列是串行的，后台正在写的时候主线程还得排队等它（系统这边就报
+    /// 「主线程卡住几秒」的 UIKit-runloop hang）。
     func reloadSnapshot() {
-        do {
-            var loaded = try store.loadSnapshot()
-            for edit in optimisticEdits { edit.apply(&loaded) }
-            snapshot = loaded
-        } catch {
-            snapshot = .empty
-            lastError = "读取本地数据库失败：\(error.localizedDescription)"
+        snapshotReloadWanted += 1
+        guard snapshotReloadTask == nil else { return }
+        snapshotReloadTask = Task { [weak self] in
+            while true {
+                guard let model = self else { return }
+                model.snapshotReloadWanted = 0
+                let started = PerfTrace.now()
+                let store = model.store
+                let result = await Self.readSnapshotOffMain(store)
+                guard let model = self else { return }
+                switch result {
+                case .success(let loaded):
+                    // 后面还有一轮在读时先别校选中项：这一份可能是写入之前读的，
+                    // 会把刚新建、刚改期的那个实例判成「不存在」而清掉选中。
+                    model.apply(loaded: loaded, clampSelection: model.snapshotReloadWanted == 0)
+                    PerfTrace.log("reloadSnapshot tasks=\(model.snapshot.tasks.count) occ=\(model.snapshot.occurrences.count)",
+                                  since: started)
+                case .failure(let error):
+                    model.snapshot = .empty
+                    model.lastError = "读取本地数据库失败：\(error.message)"
+                }
+                // 读的过程中又有人改了数据：再读一次，别把旧结果当成最终状态。
+                if model.snapshotReloadWanted == 0 { break }
+            }
+            self?.snapshotReloadTask = nil
         }
+    }
+
+    /// 需要「贴完再往下走」时用（例如同步完要按新快照记账）。
+    func reloadSnapshotAndWait() async {
+        reloadSnapshot()
+        while let task = snapshotReloadTask {
+            await task.value
+        }
+    }
+
+    /// 读库放到后台队列，`DataSnapshot` 本身是 Sendable，传回来只在主线程赋值。
+    private nonisolated static func readSnapshotOffMain(_ store: LocalStore) async -> Result<DataSnapshot, LoadError> {
+        await Task.detached(priority: .userInitiated) {
+            do { return .success(try store.loadSnapshot()) }
+            catch { return .failure(LoadError(message: error.localizedDescription)) }
+        }.value
+    }
+
+    struct LoadError: Error, Sendable { let message: String }
+
+    /// 贴快照之后要跟着修的状态：选中项、提醒排期。
+    private func apply(loaded: DataSnapshot, clampSelection: Bool) {
+        var loaded = loaded
+        for edit in optimisticEdits { edit.apply(&loaded) }
+        snapshot = loaded
         if lastSyncedAt == nil { lastSyncedAt = snapshot.lastPulledAt }
-        if let id = selectedOccurrenceID, snapshot.item(occurrenceID: id) == nil { selectedOccurrenceID = nil }
-        if !multiSelection.isEmpty {
-            multiSelection = multiSelection.filter { snapshot.item(occurrenceID: $0) != nil }
+        if clampSelection {
+            if let id = selectedOccurrenceID, snapshot.item(occurrenceID: id) == nil { selectedOccurrenceID = nil }
+            if !multiSelection.isEmpty {
+                multiSelection = multiSelection.filter { snapshot.item(occurrenceID: $0) != nil }
+            }
+            if let id = selectedFocusID, !snapshot.focus.contains(where: { $0.time == id }) { selectedFocusID = nil }
         }
-        if let id = selectedFocusID, !snapshot.focus.contains(where: { $0.time == id }) { selectedFocusID = nil }
         scheduleReminders()
+        // 数据变了，锁屏上的实时活动跟着走（待办做完了就收掉，改了时刻就更新倒计时）。
+        reconcileLiveActivity()
     }
 
     // MARK: - 视图数据

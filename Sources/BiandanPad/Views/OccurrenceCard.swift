@@ -125,13 +125,12 @@ struct OccurrenceCard: View {
         .onTapGesture {
             model.tapSelect(item)
         }
-        .draggable(item.id)
-        .themedContextMenu(onOpen: {
-            model.selectedOccurrenceID = item.id
-            model.selectedFocusID = nil
-        }) { close in
-            OccurrenceContextMenu(item: item, close: close).environment(model)
+        // 系统菜单：长按、右键、触控板双指点按都由 UIKit 接管。
+        // 注意顺序 —— contextMenu 放里面、draggable 放外面，长按才不会被拖动吃掉。
+        .contextMenu {
+            OccurrenceMenu(model: model, item: item)
         }
+        .draggable(item.id)
     }
 
     private var chips: [MetaChip] {
@@ -165,6 +164,13 @@ struct OccurrenceCard: View {
         }
         if task.collected {
             result.append(MetaChip(icon: "star.fill", text: "", tint: Theme.accent))
+        }
+        // 这条待办正被「做的事」占用时给个提示：锁屏上挂着实时活动 / 番茄钟正记在它头上。
+        if model.isLiveActivity(item) {
+            result.append(MetaChip(icon: "dot.radiowaves.left.and.right", text: "实时活动", tint: Theme.accent))
+        }
+        if model.pomodoro?.link?.occurrenceID == item.id {
+            result.append(MetaChip(icon: "timer", text: "专注中", tint: Theme.accent))
         }
         if showList, task.id3 != TodoList.defaultID, let list = model.snapshot.list(task.id3) {
             result.append(MetaChip(icon: "circle.fill", text: list.displayName, tint: list.swatch))

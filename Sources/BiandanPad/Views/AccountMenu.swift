@@ -56,7 +56,18 @@ struct AccountCard: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .help("账户与同步")
-        .popover(isPresented: $open, arrowEdge: .trailing) {
+        // 截图 / 排查用：BIANDAN_PAD_ACCOUNT_OPEN=1 时延迟一会儿自动展开面板
+        // （simctl 注入不了触摸，手点截不到）。
+        .task {
+            guard ProcessInfo.processInfo.environment["BIANDAN_PAD_ACCOUNT_OPEN"] == "1" else { return }
+            try? await Task.sleep(for: .milliseconds(1200))
+            open = true
+        }
+        // `arrowEdge` 指的是**气泡的哪条边**贴着锚点，不是锚点朝哪边开：
+        // 账户卡片贴在侧栏最左边，`.trailing` 会把气泡放到卡片左边（窗口外），
+        // 那儿没有位置，系统既不翻边也不做「从锚点长出来」的动画，看上去就是
+        // 「没弹在右边、也没有弹出动画」。`.leading` = 箭头在气泡左边缘 = 面板落到卡片右侧。
+        .popover(isPresented: $open, attachmentAnchor: .rect(.bounds), arrowEdge: .leading) {
             AccountPanel { open = false }
                 .environment(model)
         }
@@ -150,7 +161,9 @@ struct AccountPanel: View {
         }
         .padding(14)
         .frame(width: 290)
-        .background(Theme.panel)
+        // 交给系统气泡自己画底：iOS 26 起 popover 本身就是液态玻璃，铺纯色会把玻璃、
+        // 圆角和箭头一起盖掉（和其他主题面板一致，见 `ThemedMenuPanel`）。
+        .popoverBackground(Theme.panel)
     }
 
     private func stat(_ title: String, _ value: Int) -> some View {
@@ -185,7 +198,10 @@ struct SignOutSheet: View {
 
     var body: some View {
         ThemedSheet("退出华为账号", subtitle: "退出后需要在浏览器里重新授权才能再次同步",
-                    tag: ThemeTag(text: "需要重新授权", color: Theme.overdue)) {
+                    tag: ThemeTag(text: "需要重新授权", color: Theme.overdue),
+                    leading: [SheetAction("取消", role: .cancel) { dismiss() }],
+                    trailing: [SheetAction("退出登录", role: .destructive, disabled: working) { signOut() }],
+                    busy: working) {
             HStack(spacing: 12) {
                 AccountAvatar(profile: model.profile, size: 40)
                 VStack(alignment: .leading, spacing: 2) {
@@ -214,18 +230,7 @@ struct SignOutSheet: View {
                     .font(.system(size: 12))
                     .foregroundStyle(Theme.overdue)
             }
-        } footer: {
-            if working { ProgressView().controlSize(.small) }
-            Spacer()
-            Button("取消") { dismiss() }
-                .buttonStyle(.themed)
-                .keyboardShortcut(.cancelAction)
-            Button("退出登录", role: .destructive) { signOut() }
-                .buttonStyle(.themedDestructive)
-                .keyboardShortcut(.defaultAction)
-                .disabled(working)
         }
-        .frame(width: 440, height: 400)
     }
 
     private func signOut() {

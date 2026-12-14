@@ -19,6 +19,10 @@ struct FocusListView: View {
     @Environment(AppModel.self) private var model
     @State private var range: FocusRange = .week
     @State private var byDay = false
+    /// 页面里这个「番茄钟」按钮自己拥有弹层，不用工具栏那枚的开关。
+    /// 工具栏按钮在窗口收窄时会被系统收进「•••」溢出菜单、没有实际位置，
+    /// 从页面按钮去开它那个 popover 就只能锚到窗口左上角（见 PomodoroPanel 注释）。
+    @State private var showPomodoroPanel = false
 
     private func bounds() -> (LocalDate?, LocalDate?) {
         let today = model.today
@@ -59,9 +63,12 @@ struct FocusListView: View {
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(Theme.label)
                 Spacer()
-                Button(model.pomodoro == nil ? "番茄钟" : "查看番茄钟") { model.showPomodoro = true }
+                Button(model.pomodoro == nil ? "番茄钟" : "查看番茄钟") { showPomodoroPanel = true }
                     .buttonStyle(.themed)
                     .help("开始计时，结束后自动补记专注")
+                    .popover(isPresented: $showPomodoroPanel, arrowEdge: .top) {
+                        PomodoroPanel().environment(model)
+                    }
                 Button("＋ 补记") { model.focusEditor = FocusEditorRequest() }
                     .buttonStyle(.themed)
                     .disabled(model.authState != .signedIn)

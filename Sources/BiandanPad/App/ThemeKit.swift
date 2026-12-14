@@ -10,8 +10,9 @@ import SwiftUI
 // 新页面直接组合本文件的组件：ThemedSheet / InspectorSection / ThemedRow / ThemedSwitch /
 // ThemedSegmented / ThemedChoiceList / QuadrantPicker / ThemedErrorText / .themedField() /
 // ThemedDateField / ThemedTimeField / ThemedListPicker（见 ThemedPickers.swift） /
-// ThemedMenuRow / .themedCard()（点击弹出的菜单面板，替代系统 Menu） /
-// .themedContextMenu / ThemedMenuPanel / ThemedMenuGroup（右键菜单，见 ThemedContextMenu.swift） /
+// ThemedMenuRow / .themedCard()（点击弹出的菜单面板） /
+// ThemedMenuPanel / ThemedMenuGroup（面板骨架，见 Pad/PadContextMenu.swift；
+// 卡片的长按 / 右键菜单用系统的 .contextMenu，见 Views/CardMenus.swift） /
 // .buttonStyle(.themedPrimary | .themed | .themedDestructive)。
 
 struct ThemeTag: Equatable {
@@ -21,59 +22,60 @@ struct ThemeTag: Equatable {
 
 // MARK: - 弹窗外框
 
-/// 标准弹窗：标题栏 + 可滚动内容 + 底部按钮栏。
-struct ThemedSheet<Content: View, Footer: View>: View {
+/// 弹层上的一个动作按钮（导航栏左右两侧）。
+struct SheetAction: Identifiable {
+    enum Role {
+        /// 左上角的「取消」，同时接管键盘 Esc。
+        case cancel
+        /// 右上角的主操作（创建 / 保存 / 使用这个地点），同时接管键盘回车。
+        case primary
+        /// 右上角的破坏性操作（删除 / 退出登录），红字。
+        case destructive
+    }
+
+    let id = UUID()
+    let title: String
+    var role: Role = .primary
+    var disabled = false
+    let action: () -> Void
+
+    init(_ title: String, role: Role = .primary, disabled: Bool = false,
+         action: @escaping () -> Void) {
+        self.title = title
+        self.role = role
+        self.disabled = disabled
+        self.action = action
+    }
+}
+
+/// 标准弹窗：Apple 表单弹层的骨架 —— 顶部导航栏（左「取消」/ 中间标题 / 右主操作）+
+/// 可滚动内容。不再有底部按钮栏，也不再给标题垫一整块象限色：
+/// iPad 上系统自己的表单弹层（新建提醒、新建日程）就是这个结构。
+struct ThemedSheet<Content: View>: View {
     let title: String
     let subtitle: String?
     let tag: ThemeTag?
-    let headerFill: Color
-    let titleColor: Color
+    let leading: [SheetAction]
+    let trailing: [SheetAction]
+    /// 主操作正在提交：导航栏右侧换成转圈（Apple 的做法），按钮仍留在原位。
+    let busy: Bool
     let content: Content
-    let footer: Footer
 
     init(_ title: String, subtitle: String? = nil, tag: ThemeTag? = nil,
-         headerFill: Color = Theme.panel, titleColor: Color = Theme.text,
-         @ViewBuilder content: () -> Content, @ViewBuilder footer: () -> Footer) {
+         leading: [SheetAction] = [], trailing: [SheetAction] = [], busy: Bool = false,
+         @ViewBuilder content: () -> Content) {
         self.title = title
         self.subtitle = subtitle
         self.tag = tag
-        self.headerFill = headerFill
-        self.titleColor = titleColor
+        self.leading = leading
+        self.trailing = trailing
+        self.busy = busy
         self.content = content()
-        self.footer = footer()
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Text(title)
-                        .font(.system(size: 20, weight: .heavy))
-                        .foregroundStyle(titleColor)
-                        .lineLimit(1)
-                    if let tag {
-                        Text(tag.text)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(Theme.onAccent)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(tag.color))
-                    }
-                    Spacer(minLength: 0)
-                }
-                if let subtitle {
-                    Text(subtitle)
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.subtext)
-                        .lineLimit(2)
-                }
-            }
-            .padding(.horizontal, 20)
-            .padding(.top, 18)
-            .padding(.bottom, 14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(headerFill)
-            .animation(.easeInOut(duration: 0.2), value: tag)
+            header
 
             Rectangle().fill(Theme.line).frame(height: 1)
 
@@ -81,25 +83,111 @@ struct ThemedSheet<Content: View, Footer: View>: View {
                 VStack(alignment: .leading, spacing: 14) {
                     content
                 }
-                .padding(18)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 16)
+                // 系统给 form sheet 的宽度（11 寸上 900 多）比表单需要的宽，
+                // 内容列收窄居中一层，导航栏仍然是通栏。
+                .frame(maxWidth: 600)
+                .frame(maxWidth: .infinity)
             }
-
-            Rectangle().fill(Theme.line).frame(height: 1)
-
-            HStack(spacing: 10) {
-                footer
-            }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 12)
-            .background(Theme.panel)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.background)
         .tint(Theme.accent)
         // iOS 26 起系统弹层自带玻璃底，但内容不满高时会露出一圈系统灰（深色下近黑），
         // 和暖色主题割裂，所以这里直接铺主题底色。
         .presentationBackground(Theme.background)
     }
+
+    private var header: some View {
+        VStack(spacing: 2) {
+            ZStack {
+                // 标题始终在整张弹层的正中间（左右按钮宽度不影响它）。
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(title)
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                    if let tag {
+                        Text(tag.text)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(Theme.onAccent)
+                            .lineLimit(1)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(tag.color))
+                    }
+                }
+                .padding(.horizontal, 118)
+                .frame(maxWidth: .infinity)
+                .animation(.easeInOut(duration: 0.2), value: tag)
+
+                HStack(spacing: 4) {
+                    ForEach(leading) { SheetActionButton(action: $0) }
+                    Spacer(minLength: 0)
+                    if busy {
+                        ProgressView().controlSize(.small).padding(.trailing, 6)
+                    }
+                    ForEach(trailing) { SheetActionButton(action: $0) }
+                }
+                .padding(.horizontal, 6)
+                .frame(maxWidth: 600)
+            }
+            .frame(height: 44)
+
+            if let subtitle {
+                Text(subtitle)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.subtext)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 6)
+            }
+        }
+        .background(Theme.panel)
+    }
 }
+
+/// 导航栏按钮：纯文字、44pt 触控高度、按住时淡下去（Apple 的分段/纯文字按钮手感）。
+private struct SheetActionButton: View {
+    let action: SheetAction
+
+    var body: some View {
+        Button { action.action() } label: {
+            Text(action.title)
+                .font(.system(size: 17, weight: action.role == .cancel ? .regular : .semibold))
+                .foregroundStyle(action.disabled ? Theme.muted : tint)
+                .lineLimit(1)
+                .padding(.horizontal, 10)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(SheetActionButtonStyle())
+        .disabled(action.disabled)
+        .keyboardShortcut(action.role == .cancel ? .cancelAction : .defaultAction)
+        .accessibilityLabel(action.title)
+    }
+
+    private var tint: Color {
+        switch action.role {
+        case .cancel: return Theme.label
+        case .primary: return Theme.accentText
+        case .destructive: return Theme.overdue
+        }
+    }
+}
+
+private struct SheetActionButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.4 : 1)
+    }
+}
+
+
 
 // MARK: - 表单行与控件
 

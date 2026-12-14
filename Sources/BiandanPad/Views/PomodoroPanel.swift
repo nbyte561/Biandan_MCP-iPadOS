@@ -1,6 +1,11 @@
 import SwiftUI
 
 /// 工具栏的番茄钟按钮：计时中显示剩余时间，点开是番茄钟面板。
+///
+/// 注意：这个 popover 只服务这颗按钮自己。窗口一收窄，工具栏项会被系统收进「•••」溢出菜单，
+/// 那一项在界面上没有位置，SwiftUI 算不出锚点矩形，会把面板贴到窗口左上角 —— 所以
+/// 「专注记录」页里那颗「番茄钟」按钮必须自己用 `@State` 拥有一个 popover（见 `FocusListView`），
+/// 不能借这里的 `model.showPomodoro` 开关，否则就从左上角弹出来。
 struct PomodoroToolbarButton: View {
     @Environment(AppModel.self) private var model
 

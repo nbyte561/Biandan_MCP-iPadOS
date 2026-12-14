@@ -156,18 +156,6 @@ struct ThemedDateField: View {
     private var chosenSpace: CGFloat { popoverBelow ? spaceBelow : spaceAbove }
 }
 
-/// 当前窗口高度：窗口模式下比屏幕小，按 window 算才不会误判下方空间。
-private enum PadWindow {
-    static var height: CGFloat {
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let windows = scenes.flatMap(\.windows)
-        if let window = windows.first(where: \.isKeyWindow) ?? windows.first {
-            return window.bounds.height
-        }
-        return UIScreen.main.bounds.height
-    }
-}
-
 /// 月历面板：快捷日期、农历、节假日「休 / 班」、今天描边、选中用象限色。
 struct ThemedCalendarPanel: View {
     let selection: LocalDate
@@ -610,11 +598,13 @@ private struct DayCell: View {
 
 // MARK: - 时刻
 
-/// 时刻输入框：「09:30 上午」，点开选小时和分钟。
+/// 时刻输入框：「09:30 上午」，点开在系统滚轮里选时、分（每一分钟都能选）。
 struct ThemedTimeField: View {
     @Binding var time: LocalTime
     let tint: Color
     @State private var open = false
+    /// 输入框在窗口里的位置：决定滚轮弹层往上还是往下展开。
+    @State private var anchor: CGRect = .zero
 
     init(time: Binding<LocalTime>, tint: Color = Theme.accent) {
         _time = time
@@ -653,18 +643,32 @@ struct ThemedTimeField: View {
             .fieldChrome(active: open, tint: tint)
         }
         .buttonStyle(.plain)
-        .popover(isPresented: $open, arrowEdge: .bottom) {
+        .readAnchorFrame(into: $anchor)
+        // 滚轮面板比原来那两排格子高，输入框靠窗口上沿时（详情 / 重复规则里就在顶上）
+        // 继续按 `.bottom` 往上摆会被系统压扁、滚轮被裁掉。先量位置，再挑放得下的一侧。
+        .popover(isPresented: $open,
+                 arrowEdge: PopoverSide.vertical(anchor: anchor, panelHeight: ThemedTimePanel.panelHeight)) {
             ThemedTimePanel(initial: time, tint: tint, onChange: { time = $0 }, onDone: { open = false })
         }
     }
 }
 
+/// 时刻弹层：一行当前时刻 + 常用时刻 + 系统时钟滚轮（`.wheel`，时 / 分两列）。
+///
+/// 以前是「小时 4×6」「分钟 2×6」两排格子，分钟只有 0/5/10…55 十二个档，
+/// 想写 08:57 只能四舍五入到 09:00。改成系统的 `DatePicker(.wheel)` 后：
+/// 分钟是逐分钟的，手势、惯性滚动、无障碍和 12 / 24 小时制都交给系统，
+/// 跟着设备的「24 小时制」设置走，不再由 App 自己排版。
 struct ThemedTimePanel: View {
     let tint: Color
     let onChange: (LocalTime) -> Void
     let onDone: () -> Void
-    @State private var hour: Int
-    @State private var minute: Int
+    /// 滚轮只用时刻部分，日期随便挂一天即可。
+    @State private var draft: Date
+
+    /// 面板固定高度（标题行 + 常用时刻 + 216 的滚轮 + 内边距），供输入框选边时参考。
+    static let panelHeight: CGFloat = 344
+    static let panelWidth: CGFloat = 320
 
     private static let presets: [(Int, Int)] = [(9, 0), (12, 0), (14, 0), (18, 0), (21, 0)]
 
@@ -672,18 +676,18 @@ struct ThemedTimePanel: View {
         self.tint = tint
         self.onChange = onChange
         self.onDone = onDone
-        _hour = State(initialValue: initial.hour)
-        _minute = State(initialValue: initial.minute)
+        _draft = State(initialValue: initial.date(on: .today()))
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let current = LocalTime.from(draft)
+        VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(verbatim: String(format: "%02d:%02d", hour, minute))
+                Text(verbatim: current.shortText)
                     .font(.system(size: 28, weight: .heavy, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(Theme.text)
-                Text(DateText.period(hour))
+                Text(DateText.period(current.hour))
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(tint)
                 Spacer()
@@ -691,61 +695,31 @@ struct ThemedTimePanel: View {
                     .buttonStyle(.themedPrimary)
                     .keyboardShortcut(.defaultAction)
             }
+            .padding(.bottom, 2)
 
             HStack(spacing: 5) {
                 ForEach(Array(Self.presets.enumerated()), id: \.offset) { _, preset in
                     chip(String(format: "%02d:%02d", preset.0, preset.1),
-                         selected: hour == preset.0 && minute == preset.1) {
-                        hour = preset.0
-                        minute = preset.1
-                        emit()
+                         selected: current.hour == preset.0 && current.minute == preset.1) {
+                        draft = (LocalTime(hour: preset.0, minute: preset.1) ?? .startOfDay).date(on: .today())
                     }
                 }
             }
 
-            sectionTitle("小时")
-            Grid(horizontalSpacing: 4, verticalSpacing: 4) {
-                ForEach(0..<4, id: \.self) { row in
-                    GridRow {
-                        ForEach(0..<6, id: \.self) { column in
-                            let value = row * 6 + column
-                            chip(String(format: "%02d", value), selected: value == hour) {
-                                hour = value
-                                emit()
-                            }
-                        }
-                    }
-                }
-            }
-
-            sectionTitle("分钟")
-            Grid(horizontalSpacing: 4, verticalSpacing: 4) {
-                ForEach(0..<2, id: \.self) { row in
-                    GridRow {
-                        ForEach(0..<6, id: \.self) { column in
-                            let value = (row * 6 + column) * 5
-                            chip(String(format: "%02d", value), selected: value == minute) {
-                                minute = value
-                                emit()
-                            }
-                        }
-                    }
-                }
-            }
+            DatePicker("", selection: $draft, displayedComponents: .hourAndMinute)
+                .datePickerStyle(.wheel)
+                .labelsHidden()
+                .frame(maxWidth: .infinity)
+                .frame(height: 216)
+                .clipped()
+                .onChange(of: draft) { _, new in onChange(LocalTime.from(new)) }
         }
-        .padding(14)
-        .frame(width: 300)
-        .background(Theme.panel)
-    }
-
-    private func emit() {
-        if let value = LocalTime(hour: hour, minute: minute) { onChange(value) }
-    }
-
-    private func sectionTitle(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(Theme.subtext)
+        .padding(.horizontal, 14)
+        .padding(.top, 12)
+        .padding(.bottom, 6)
+        .frame(width: Self.panelWidth)
+        // iOS 26 起交给系统气泡（液态玻璃），旧系统仍铺主题色。
+        .popoverBackground(Theme.panel)
     }
 
     private func chip(_ text: String, selected: Bool, action: @escaping () -> Void) -> some View {

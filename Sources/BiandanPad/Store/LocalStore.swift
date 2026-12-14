@@ -319,13 +319,20 @@ final class LocalStore: @unchecked Sendable {
     // MARK: 读取
 
     func loadSnapshot() throws -> DataSnapshot {
-        try dbQueue.read { db -> DataSnapshot in
+        let started = PerfTrace.now()
+        var rowCount = [String: Int]()
+        defer {
+            PerfTrace.log("loadSnapshot \(rowCount) total", since: started)
+        }
+        return try dbQueue.read { db -> DataSnapshot in
             func load(_ kind: RecordKind) throws -> [RawRecord] {
                 let sql = """
                     SELECT cloud_id, version, created_time, edited_time, raw_attributes
                     FROM \(StoreSchema.table(kind)) ORDER BY rowid
                     """
-                return try Row.fetchAll(db, sql: sql).map { row in
+                let rows = try Row.fetchAll(db, sql: sql)
+                rowCount[kind.rawValue] = rows.count
+                return rows.map { row in
                     let raw: String = row["raw_attributes"]
                     return RawRecord(kind: kind, cloudID: row["cloud_id"], version: row["version"],
                                      createdTime: row["created_time"], editedTime: row["edited_time"],
@@ -334,9 +341,11 @@ final class LocalStore: @unchecked Sendable {
             }
             let stamps = try String.fetchAll(db, sql: "SELECT last_pull_at FROM sync_meta WHERE last_pull_at IS NOT NULL")
             let lastPulled = stamps.compactMap { Self.isoFormatter.date(from: $0) }.min()
-            return DataSnapshot(lists: try load(.favorites), tasks: try load(.task),
-                                occurrences: try load(.showTask), focus: try load(.tomato),
-                                lastPulledAt: lastPulled)
+            let snapshot = DataSnapshot(lists: try load(.favorites), tasks: try load(.task),
+                                        occurrences: try load(.showTask), focus: try load(.tomato),
+                                        lastPulledAt: lastPulled)
+            PerfTrace.log("built DataSnapshot occ=\(snapshot.occurrences.count)", since: started)
+            return snapshot
         }
     }
 

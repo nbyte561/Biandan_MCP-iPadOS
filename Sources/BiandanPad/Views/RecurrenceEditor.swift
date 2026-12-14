@@ -471,7 +471,10 @@ struct RecurrenceSheet: View {
         ThemedSheet(task.isRepeating ? "编辑重复规则" : "设为重复任务",
                     subtitle: task.taskTitle.isEmpty ? "（无标题）" : task.taskTitle,
                     tag: ThemeTag(text: quadrant.title, color: tint),
-                    headerFill: quadrant.fill, titleColor: quadrant.titleColor) {
+                    leading: [SheetAction("取消", role: .cancel) { dismiss() }],
+                    trailing: [SheetAction("保存规则", role: .primary,
+                                           disabled: saving || localError != nil) { save() }],
+                    busy: saving) {
             InspectorSection("系列时间") {
                 ThemedRow("开始", field: "startTime") { ThemedDateField(date: $seriesStart, tint: tint) }
                 ThemedRow("截止", field: "endTime") { ThemedDateField(date: $seriesEnd, minimum: seriesStart, tint: tint) }
@@ -491,18 +494,7 @@ struct RecurrenceSheet: View {
             }
 
             ThemedErrorText(message: model.operationError)
-        } footer: {
-            if saving { ProgressView().controlSize(.small) }
-            Spacer()
-            Button("取消") { dismiss() }
-                .buttonStyle(.themed)
-                .keyboardShortcut(.cancelAction)
-            Button("保存规则") { save() }
-                .buttonStyle(.themedPrimary)
-                .keyboardShortcut(.defaultAction)
-                .disabled(saving || localError != nil)
         }
-        .frame(width: 560, height: 720)
         .onAppear { model.operationError = nil }
         .onChange(of: seriesStart) { _, newValue in
             if seriesEnd < newValue { seriesEnd = newValue }

@@ -135,10 +135,10 @@ extension AppModel {
         }
     }
 
-    private func mcpFinished(_ changes: ChangeSet, error: Error?) {
+    private func mcpFinished(_ changes: ChangeSet, error: Error?) async {
         mcpCallCount += 1
         mcpLastCallAt = Date()
-        applyLocal(changes)
+        await applyLocal(changes)
         if let error, Self.mcpNeedsSignIn(error), authState == .signedIn {
             expireSession()
         }

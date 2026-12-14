@@ -354,7 +354,12 @@ struct CalendarDayCell: View {
     /// 这一行能塞下几条任务（由月视图按行高算），超出的折成「+N 项」。
     var chipCapacity: Int = 3
     @State private var showAll = false
+    /// 「+N 项」在窗口里的位置：决定列表弹层往左还是往右展开。
+    @State private var overflowAnchor: CGRect = .zero
     @State private var targeted = false
+
+    /// 「+N 项」弹层的宽度（任务卡片按这个宽度排版）。
+    private static let overflowPanelWidth: CGFloat = 300
 
     /// 一行最少要这么高才能放下「日期 + 一条任务」：低于它，月视图整体改为可滚动。
     static let minimumRowHeight: CGFloat = 50
@@ -398,7 +403,11 @@ struct CalendarDayCell: View {
                             .lineLimit(1)
                     }
                     .buttonStyle(.plain)
-                    .popover(isPresented: $showAll, arrowEdge: .trailing) {
+                    .readAnchorFrame(into: $overflowAnchor)
+                    // 格子只有 100 出头宽，面板 300：靠左的格子往右开、靠右的格子往左开。
+                    // 原来写死 `.trailing`（= 永远往锚点左边开），第一列的格子就整块跑到窗口外。
+                    .popover(isPresented: $showAll,
+                             arrowEdge: PopoverSide.side(anchor: overflowAnchor, panelWidth: Self.overflowPanelWidth)) {
                         VStack(alignment: .leading, spacing: 6) {
                             Text(day.shortTitle).font(.system(size: 13, weight: .bold))
                             ScrollView {
@@ -408,11 +417,11 @@ struct CalendarDayCell: View {
                                     }
                                 }
                             }
-                            .frame(maxHeight: 360)
+                            .frame(maxHeight: min(360, max(160, PadWindow.height - 150)))
                         }
                         .padding(12)
-                        .frame(width: 300)
-                        .background(Theme.background)
+                        .frame(width: Self.overflowPanelWidth)
+                        .popoverBackground(Theme.background)
                     }
                 }
             }

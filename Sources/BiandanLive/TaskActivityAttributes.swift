@@ -23,14 +23,23 @@ public struct TaskActivityAttributes: ActivityAttributes {
         public var phase: Phase
         /// 接入实时活动的时刻。没有具体时刻的待办用它做「已进行 xx」的正计时。
         public var startedAt: Date
+        /// 这一次待办**自己**的时间段起点（例：11/30 17:32）。
+        ///
+        /// 进度条按「起点 → 结束」的真实跨度推进。**不要拿 `startedAt` 代替它**：
+        /// `startedAt` 只是用户点「接入实时活动」的那一秒，跨十几天的待办刚挂上去时
+        /// 进度条几乎是空的，和真实进度完全不符（真机截图撞见过）。
+        /// nil 表示全天 / 无日期待办 —— 没有可画的跨度，进度条不画。
+        public var spanStartAt: Date?
         /// 这一次待办的结束时刻；nil 表示这条待办没有具体时刻。
         public var dueAt: Date?
         /// 第二行说明，例如「今天 14:00–15:00 · 工作」。
         public var detail: String
 
-        public init(phase: Phase = .running, startedAt: Date = .now, dueAt: Date? = nil, detail: String) {
+        public init(phase: Phase = .running, startedAt: Date = .now, spanStartAt: Date? = nil,
+                    dueAt: Date? = nil, detail: String) {
             self.phase = phase
             self.startedAt = startedAt
+            self.spanStartAt = spanStartAt
             self.dueAt = dueAt
             self.detail = detail
         }
@@ -59,7 +68,8 @@ public enum LivePalette {
         case 0: return adaptive(0xE5483A, dark: 0xFF6D5E)   // 重要且紧急
         case 1: return adaptive(0xE9BC12, dark: 0xF2CE3C)   // 重要但不紧急
         case 2: return adaptive(0x4BA9E0, dark: 0x62B8EA)   // 不重要但紧急
-        default: return adaptive(0x5DB65A, dark: 0x76C870)  // 不重要且不紧急
+        case 3: return adaptive(0x5DB65A, dark: 0x76C870)   // 不重要且不紧急
+        default: return adaptive(0xE9BC12, dark: 0xF2CE3C)  // 专注没关联事项：主题金
         }
     }
 

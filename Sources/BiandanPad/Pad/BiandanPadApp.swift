@@ -41,7 +41,7 @@ struct PadRootView: View {
     @State private var settingsShown = false
     @State private var shareURL: ShareItem?
     @State private var importingFile = false
-    @State private var livePreviewShown = false
+    @State private var livePreview: LivePreviewKind?
 
     var body: some View {
         ZStack {
@@ -79,8 +79,8 @@ struct PadRootView: View {
                 .environment(model)
                 .presentationBackground(Theme.background)
         }
-        .sheet(isPresented: $livePreviewShown) {
-            LiveActivityPreviewSheet()
+        .sheet(item: $livePreview) { kind in
+            LiveActivityPreviewSheet(showsFocus: kind.showsFocus)
                 .presentationBackground(.clear)
         }
         .sheet(item: $shareURL) { item in
@@ -158,7 +158,8 @@ extension PadRootView {
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             switch raw {
             case "settings": settingsShown = true
-            case "livepreview": livePreviewShown = true
+            case "livepreview": livePreview = .tasks
+            case "focuspreview": livePreview = .focus
             case "newtask": model.newTaskPreset = model.makeNewTaskPreset()
             case "delete":
                 model.setMode(.list); model.sidebarSelection = .all

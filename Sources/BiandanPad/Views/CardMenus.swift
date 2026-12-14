@@ -73,18 +73,21 @@ struct OccurrenceMenu: View {
     @ViewBuilder
     private var liveActivityItem: some View {
         let on = model.isLiveActivity(item)
+        let byFocus = model.isFocusLiveActivity(item)
         let allowed = model.liveActivitiesAllowed
         Button {
             if on {
-                Task { await model.endLiveActivity() }
+                Task { await model.endLiveActivity(item) }
             } else {
                 Task { await model.startLiveActivity(for: item) }
             }
         } label: {
-            Label(on ? "结束实时活动" : "接入实时活动",
+            Label(on ? "结束实时活动"
+                    : byFocus ? "已由专注卡片显示"
+                    : "接入实时活动",
                   systemImage: "dot.radiowaves.left.and.right")
         }
-        .disabled(!on && !allowed)
+        .disabled((!on && !allowed) || byFocus)
     }
 
     // MARK: 放弃 / 撤回

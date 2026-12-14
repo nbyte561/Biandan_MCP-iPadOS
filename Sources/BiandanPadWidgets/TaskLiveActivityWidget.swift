@@ -8,8 +8,9 @@ import WidgetKit
 //
 // 设计照 Apple 的 Live Activities HIG：
 // - 锁屏卡片只讲一件事 —— 这条待办是什么、还剩多久；不放进需要点的按钮（HIG 不建议）。
-// - 时间一律用 `Text(timerInterval:)` / `ProgressView(timerInterval:)`，由系统自己走秒，
-//   不需要 App 每秒推状态，也不额外耗电。
+// - 时间一律用 `Text(timerInterval:)` 由系统自己走秒，不需要 App 每秒推状态，也不额外耗电。
+//   进度条只有跨度 ≤ 2 小时的用 `ProgressView(timerInterval:)`；跨天的用静态占比
+//   （长区间的定时进度条在扩展里渲染不出来，见 `LiveActivityCard.timerProgressRange`）。
 // - 最多两行文字 + 一条进度条，再多也会被锁屏裁掉。
 // - 颜色只借象限色做一条 4pt 竖色条和计时文字，卡片底交给系统材质，深浅色都不打架。
 
@@ -17,6 +18,7 @@ import WidgetKit
 struct BiandanLiveWidgets: WidgetBundle {
     var body: some Widget {
         TaskLiveActivityWidget()
+        FocusLiveActivityWidget()
     }
 }
 

@@ -7,6 +7,8 @@ struct SidebarView: View {
     private enum ScrollID {
         static let search = "sidebar.search"
         static let account = "sidebar.account"
+        /// 调试：`BIANDAN_PAD_SIDEBAR_SCROLL=bottom` 时滚到列表末尾，用来看底栏下面的叠字。
+        static let bottom = "sidebar.bottom"
     }
     /// 只在第一次出现时把搜索框滚出去，之后切页面回来保持用户自己的滚动位置。
     @State private var didRestoreScroll = false
@@ -105,16 +107,32 @@ struct SidebarView: View {
                 Label(SidebarItem.importer.title, systemImage: SidebarItem.importer.systemImage)
                     .tag(SidebarItem.importer)
                     .tourAnchor(.importer)
+                    .id(ScrollID.bottom)
             }
         }
         .listStyle(.sidebar)
         .tourAnchor(.sidebar)
         .modifier(SidebarScrollEdge())
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            SyncStatusBar().tourAnchor(.syncBar).modifier(SyncFooterChrome())
-        }
+        // 底栏交给系统：26 起是 `safeAreaBar`（玻璃条 + 软滚动边缘），更早仍是材质 inset。
+        .modifier(SyncFooterBar())
         .navigationSplitViewColumnWidth(min: 210, ideal: 232, max: 300)
-        .onAppear { revealAccountAtLaunch(proxy) }
+        .onAppear {
+            revealAccountAtLaunch(proxy)
+            // 截图 / 排查用：bottom 滚到末尾；center 把账户卡片放中间，用来让上下两条边缘
+            // 都有内容压着（看顶栏 / 底栏的模糊是不是真在渲染）。
+            switch ProcessInfo.processInfo.environment["BIANDAN_PAD_SIDEBAR_SCROLL"] {
+            case "bottom":
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                    withAnimation { proxy.scrollTo(ScrollID.bottom, anchor: .bottom) }
+                }
+            case "center":
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                    withAnimation { proxy.scrollTo(ScrollID.account, anchor: .center) }
+                }
+            default:
+                break
+            }
+        }
         .onChange(of: model.searchText.isEmpty) { _, isEmpty in
             // 清空搜索词后把搜索框滚回视野，免得列表恢复成完整菜单、框却还藏在上面。
             guard isEmpty else { return }
@@ -170,11 +188,17 @@ struct SidebarView: View {
     }
 }
 
-struct SyncStatusBar: View {
+/// 同步状态的文字行。26 的玻璃胶囊和 17 / 18 的底栏共用这一段，
+/// 免得两套界面各写一遍状态渲染。
+///
+/// 手动同步的刷新按钮已删掉：iPadOS 26 上整颗胶囊就是按钮（`SyncStatusCapsule`），
+/// 17 / 18 的底栏保持原样、只是少了那颗按钮。
+struct SyncStatusLine: View {
     @Environment(AppModel.self) private var model
+    /// 胶囊里只给一行：`Text` 一折行，胶囊就从「一颗」长成「一块」。
+    var compact: Bool = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
         HStack(spacing: 6) {
             switch model.syncStatus {
             case .syncing(let message):
@@ -182,7 +206,7 @@ struct SyncStatusBar: View {
                 Text(message).lineLimit(1)
             case .failed(let message):
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.overdue)
-                Text(message).lineLimit(2).help(message)
+                Text(message).lineLimit(compact ? 1 : 2).help(message)
             case .idle where model.isSavingInBackground:
                 ProgressView().controlSize(.mini)
                 Text(verbatim: "正在保存 \(model.backgroundOperations) 项更改…").lineLimit(1)
@@ -194,24 +218,70 @@ struct SyncStatusBar: View {
                     Text("尚未同步")
                 }
             }
-            Spacer(minLength: 0)
-            Button {
-                Task { await model.syncNow() }
-            } label: {
-                Image(systemName: "arrow.clockwise")
-            }
-            .buttonStyle(.borderless)
-            .disabled(model.syncStatus.isSyncing)
-            .help("立即同步（⌘R）")
         }
         .font(.system(size: 11.5))
-        .foregroundStyle(Theme.subtext)
-        if !model.snapshot.warnings.isEmpty {
-            Label("\(model.snapshot.warnings.count) 个数据问题", systemImage: "exclamationmark.bubble")
-                .font(.system(size: 11))
-                .foregroundStyle(Theme.overdue)
-                .help(model.snapshot.warnings.joined(separator: "\n"))
+        // 胶囊里用 `.primary`（玻璃会给前景套一层 vibrancy，深色下更清）；
+        // 17 / 18 的底栏仍在材质上，沿用原来的次要文字色。
+        .foregroundStyle(compact ? Color.primary : Theme.subtext)
+    }
+}
+
+/// 「N 个数据问题」提示。底栏和胶囊共用；它只是文字，不铺背景。
+struct SyncWarningsLabel: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Label("\(model.snapshot.warnings.count) 个数据问题", systemImage: "exclamationmark.bubble")
+            .font(.system(size: 11))
+            .foregroundStyle(Theme.overdue)
+            .help(model.snapshot.warnings.joined(separator: "\n"))
+    }
+}
+
+/// iOS 17 / 18 的底栏内容（材质底和分隔线由 `SyncFooterChrome` 给）。
+///
+/// 这两个版本按要求保持原来的底栏外观，只是不再有刷新按钮。
+struct SyncStatusBar: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            SyncStatusLine()
+            if !model.snapshot.warnings.isEmpty {
+                SyncWarningsLabel()
+            }
         }
+    }
+}
+
+/// iPadOS 26 起：把「已同步 · 19:53」整条包进一颗液态玻璃胶囊，点它就是手动同步。
+///
+/// 尺寸完全由内容决定 —— `glassEffect` 把玻璃锚在视图 bounds 上，文字变长胶囊就变宽，
+/// 所以不用也不该给固定宽度；同步中 / 出错时那一行换成「正在同步…」/ 错误文案，
+/// 胶囊自己跟着伸缩。
+@available(iOS 26.0, *)
+struct SyncStatusCapsule: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if !model.snapshot.warnings.isEmpty {
+                SyncWarningsLabel()
+            }
+            Button {
+                Task { await model.syncNow(.manual) }
+            } label: {
+                SyncStatusLine(compact: true)
+                    .padding(.horizontal, 14)
+                    // 视觉高度 32（11.5pt 文字上下各 8 左右），比 44 小一圈才像「一颗胶囊」。
+                    .frame(height: 32)
+                    .glassEffect(.regular.interactive(), in: Capsule(style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .disabled(model.syncStatus.isSyncing)
+            // 视觉高度 32，命中区域补到 44 —— HIG 的最小可点尺寸，靠外层透明高度补齐。
+            .frame(minHeight: 44)
+            .help("点按立即同步（⌘R）")
         }
     }
 }
@@ -235,23 +305,42 @@ struct SidebarScrollEdge: ViewModifier {
     }
 }
 
-/// 侧栏底部的同步条底座。
+/// 侧栏底部的同步状态。
 ///
-/// 原来只给了 10pt 外边距就贴在列表上：行内容滚到最下面时会从文字底下穿过去
-/// （「已同步 · 11:40」和分类名叠在一起，刷新按钮压住角标），既难读也难点。
-/// 现在是一条 `.regularMaterial` 底栏：26 之前带一条顶部细线把边界勾出来；
-/// 26 起不再画硬线，边界交给系统的软滚动边缘。
-private struct SyncFooterChrome: ViewModifier {
+/// - iOS 17 / 18：保持原来的底栏 —— `safeAreaInset` + 材质底 + 一条分隔线，
+///   只少了刷新按钮（`SyncStatusBar` / `SyncFooterChrome`）；
+/// - iPadOS 26 起：底栏的材质底、渐隐和刷新按钮全部去掉，只留一颗浮在左下角的
+///   液态玻璃胶囊（`SyncStatusCapsule`），点它就是立即同步。
+///
+/// 这里用 `safeAreaInset` 而不是 `safeAreaBar`：后者在真机 26 上会自己给 bar 铺一层
+/// 玻璃底 —— 正是这次要删掉的「底部背景」。`safeAreaInset` 的内容默认透明，列表滚动时
+/// 行仍会从胶囊下面经过（由胶囊自己的玻璃负责模糊）；停下来时最后一行落在胶囊上方，
+/// 不会被压住。胶囊视觉高度 32，但命中区域补到了 44（HIG 最小可点尺寸）。
+struct SyncFooterBar: ViewModifier {
     @ViewBuilder
     func body(content: Content) -> some View {
         #if os(iOS)
         if #available(iOS 26.0, *) {
             content
-                .padding(.horizontal, 12)
-                .padding(.top, 9)
-                .padding(.bottom, 13)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.regularMaterial)
+                // 只留一段空白给列表做底部内边距：停下时最后一行不压在胶囊底下。
+                //
+                // 胶囊**不能**放在 inset 自己的内容里：`safeAreaInset` 的内容被系统摆在
+                // 「底部安全区之上」，那条约 20～34pt 的线是它能到的最低处 ——
+                // 调 `.padding(.bottom, _)` 只会让它往上走，永远贴不到窗口圆角
+                // （加大反而更远，减小到底也只是停在那条线上，所以看着「怎么改都在原位」）。
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    Color.clear.frame(height: 60)
+                }
+                // 胶囊改用 overlay 贴容器底边：overlay 按视图 frame 对齐，不吃安全区，
+                // 于是「离屏幕底部多远」就是下面这一行 `padding(.bottom, _)`，想贴圆角就调它。
+                .overlay(alignment: .bottomLeading) {
+                    SyncStatusCapsule()
+                        .tourAnchor(.syncBar)
+                        .padding(.leading, 16)
+                        // 不用 `.padding(.bottom, _)` 挪位置：overlay 的对齐边界在底部安全区
+                        // 之上（约 20pt），那里是硬底，往下的距离只能靠 offset 补。
+                        .offset(y: 8)
+                }
         } else {
             legacy(content)
         }
@@ -261,6 +350,19 @@ private struct SyncFooterChrome: ViewModifier {
     }
 
     private func legacy(_ content: Content) -> some View {
+        content.safeAreaInset(edge: .bottom, spacing: 0) {
+            SyncStatusBar().tourAnchor(.syncBar).modifier(SyncFooterChrome())
+        }
+    }
+}
+
+/// 侧栏底部的同步条底座（iOS 17 / 18 用；26 起改成 `SyncStatusCapsule` 那颗玻璃胶囊）。
+///
+/// 原来只给了 10pt 外边距就贴在列表上：行内容滚到最下面时会从文字底下穿过去
+/// （「已同步 · 11:40」和分类名叠在一起，刷新按钮压住角标），既难读也难点。
+/// 这里给一条 `.regularMaterial` 底栏 + 一条顶部细线把边界勾出来。
+private struct SyncFooterChrome: ViewModifier {
+    func body(content: Content) -> some View {
         content
             .padding(.horizontal, 12)
             .padding(.top, 9)

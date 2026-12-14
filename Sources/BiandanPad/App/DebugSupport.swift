@@ -11,6 +11,19 @@ enum DebugFlags {
         return false
         #endif
     }
+
+    #if DEBUG
+    private static let launchedAt = Date()
+
+    /// `BIANDAN_PAD_KEYCHAIN_LOCK=<秒>`：Debug 下把钥匙串当成「还没解锁」，
+    /// 从进程启动起前 N 秒读凭据一律返回 `errSecInteractionNotAllowed`。
+    /// 用来复现「设备重启后马上进 App 被踢回登录页」（真机冷启动很难卡在那一瞬间）。
+    static func keychainLocked(now: Date = Date()) -> Bool {
+        guard let raw = ProcessInfo.processInfo.environment["BIANDAN_PAD_KEYCHAIN_LOCK"],
+              let seconds = Double(raw), seconds > 0 else { return false }
+        return now < launchedAt.addingTimeInterval(seconds)
+    }
+    #endif
 }
 
 /// 排查用：`BIANDAN_PAD_PERF=1` 时把关键路径耗时打到控制台（正式版什么都不打）。

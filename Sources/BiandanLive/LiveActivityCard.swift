@@ -15,6 +15,14 @@ import SwiftUI
 // 不会播 —— 只有 `Text(timerInterval:)` 的走秒、`ProgressView(timerInterval:)` 的推进、
 // 以及换 ContentState 时的那次过渡是系统自己动的。所以长标题只能靠截断 / 轻微缩字，
 // 想读全文就点卡片进 App。
+//
+// 数字不做上下滚动。`contentTransition(.numericText(countsDown:))` 曾经挂在倒计时上，
+// 但按 `ContentTransition` 文档「仅在应用了 Animation 的事务里生效」，而
+// `Text(timerInterval:)` 的每秒换字是系统渲染层自己完成的，没有 SwiftUI 事务 ——
+// 真机 iPadOS 18.7.8 上实测完全没反应，26 上也不稳定，于是撤掉，改交给系统默认过渡。
+//
+// 进度条分两套（原因见 `timerProgressRange`）：跨度 ≤ 2 小时的用系统的定时进度条；
+// 跨天的用按当前时刻算一次的静态占比 —— 长区间的定时进度条在扩展里渲染不出来。
 
 /// 锁屏卡片：左边一条象限色竖条，中间标题 + 说明，右边倒计时，下面一条进度。
 public struct LiveActivityCard: View {
@@ -30,10 +38,33 @@ public struct LiveActivityCard: View {
         self.tint = tint
     }
 
-    /// 只有「正在进行且有时刻」才画进度条：系统按区间自己推进。
-    private var progressRange: ClosedRange<Date>? {
-        guard state.phase == .running, let due = state.dueAt, due > state.startedAt else { return nil }
-        return state.startedAt...due
+    /// 进度条要画的那段区间，取待办**真实的起止时刻**（`spanStartAt` → `dueAt`），
+    /// 不是接入实时活动的时刻：跨十几天的待办刚挂上锁屏时，进度条应该已经走了大半。
+    private var progressSpan: (start: Date, due: Date)? {
+        guard state.phase == .running,
+              let start = state.spanStartAt, let due = state.dueAt, due > start else { return nil }
+        return (start, due)
+    }
+
+    /// 跨度短的（≤ 2 小时，番茄钟、一场会）交给系统的定时进度条，让它自己跟着秒走。
+    ///
+    /// **跨度长的不要用**：3.0.9 拿 `ProgressView(timerInterval:)` 跑 17 天的区间，
+    /// 真机上锁屏要等几十秒才出卡片 —— 系统那边渲染不出来（和 3.0.7 的 `.fixedSize()`
+    /// 是同一类问题：定时视图在扩展里比普通视图脆）。长跨度改成下面按当前时刻算一次的静态值。
+    private var timerProgressRange: ClosedRange<Date>? {
+        guard let span = progressSpan,
+              span.due.timeIntervalSince(span.start) <= 2 * 3600,
+              span.start < .now else { return nil }
+        return span.start...span.due
+    }
+
+    /// 长跨度用的静态进度：按「现在」算一次占比，夹在 0…1。
+    /// 17 天的条子一天只挪 6%，不差这一次快照；换状态时系统会重画。
+    private var staticProgress: Double? {
+        guard let span = progressSpan, timerProgressRange == nil else { return nil }
+        let total = span.due.timeIntervalSince(span.start)
+        let elapsed = Date.now.timeIntervalSince(span.start)
+        return min(max(elapsed / total, 0), 1)
     }
 
     /// 倒计时那一列的宽度。
@@ -49,7 +80,9 @@ public struct LiveActivityCard: View {
     private var countdownWidth: CGFloat {
         switch state.phase {
         case .completed, .abandoned:
-            return 74                                   // 图标 + 「已完成 / 已放弃」
+            // 图标 17 + 间距 4 + 三个汉字（17pt）51 ≈ 72，再留 16pt 余量：
+            // 3.0.8 给的是 74，真机 / 预览里「已完成」被挤成了两行。
+            return 88
         case .running:
             guard let due = state.dueAt, due > .now else {
                 return state.dueAt == nil ? 78 : 56     // 正计时 HH:MM:SS / 「已到期」
@@ -87,7 +120,7 @@ public struct LiveActivityCard: View {
                     .frame(width: countdownWidth, alignment: .trailing)
             }
 
-            if let range = progressRange {
+            if let range = timerProgressRange {
                 ProgressView(timerInterval: range, countsDown: false) {
                     EmptyView()
                 } currentValueLabel: {
@@ -96,6 +129,11 @@ public struct LiveActivityCard: View {
                 .progressViewStyle(.linear)
                 .tint(tint)
                 .labelsHidden()
+            } else if let value = staticProgress {
+                ProgressView(value: value)
+                    .progressViewStyle(.linear)
+                    .tint(tint)
+                    .labelsHidden()
             }
         }
         .padding(.horizontal, 16)
@@ -160,7 +198,7 @@ public struct LiveActivityCountdown: View {
             } else {
                 HStack(spacing: 4) {
                     Image(systemName: "checkmark.circle.fill")
-                    Text("已完成")
+                    Text("已完成").lineLimit(1)
                 }
                 .font(font)
                 .foregroundStyle(tint)
@@ -171,7 +209,7 @@ public struct LiveActivityCountdown: View {
             } else {
                 HStack(spacing: 4) {
                     Image(systemName: "minus.circle.fill")
-                    Text("已放弃")
+                    Text("已放弃").lineLimit(1)
                 }
                 .font(font)
                 .foregroundStyle(tint)

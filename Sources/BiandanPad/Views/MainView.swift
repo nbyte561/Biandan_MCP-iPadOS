@@ -10,9 +10,13 @@ struct MainView: View {
     @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
 
     /// 分栏视图本体。两处样式分支共用，避免重复声明侧栏与内容区。
+    /// 侧栏在 iPadOS 26 起是一块液态玻璃（横竖屏都上，见 `SidebarGlass.swift`），
+    /// 更早的系统保持主题原样。
     private func splitView(showInspector: Binding<Bool>) -> some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
-            SidebarView().modifier(NavBarChrome())
+            SidebarView()
+                .modifier(NavBarChrome())
+                .modifier(SidebarGlassChrome(enabled: SidebarGlass.enabled()))
         } detail: {
             ContentArea()
                 .sheet(isPresented: showInspector) {

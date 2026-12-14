@@ -38,6 +38,9 @@ struct CredentialStore: Sendable {
     func load() throws -> StoredCredential? {
         // 排查用离线模式不碰钥匙串（每次 swift build 签名不同，会弹授权框）。
         if DebugFlags.offline { return nil }
+        #if DEBUG
+        if DebugFlags.keychainLocked() { throw AuthError.credentialLocked(errSecInteractionNotAllowed) }
+        #endif
         var query = baseQuery
         query[kSecReturnData as String] = true
         query[kSecReturnAttributes as String] = true
@@ -45,9 +48,17 @@ struct CredentialStore: Sendable {
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess, let attributes = item as? [String: Any],
-              let data = attributes[kSecValueData as String] as? Data, data.count <= 16_384 else {
+        guard status == errSecSuccess else {
+            // 设备刚开机、还没首次解锁时钥匙串拒绝访问（-25308）；数据保护未就绪时是 -25291。
+            // 这不是「没登录」—— 当未登录处理会把人直接丢回登录页（真机冷启动踩到过）。
+            if status == errSecInteractionNotAllowed || status == errSecNotAvailable {
+                throw AuthError.credentialLocked(status)
+            }
             throw AuthError.storage("无法读取本机保存的华为凭据（\(status)）")
+        }
+        guard let attributes = item as? [String: Any],
+              let data = attributes[kSecValueData as String] as? Data, data.count <= 16_384 else {
+            throw AuthError.storage("无法读取本机保存的华为凭据（内容格式异常）")
         }
         guard var credential = try? JSONDecoder().decode(StoredCredential.self, from: data),
               TokenProvider.isValidToken(credential.refreshToken),
@@ -137,12 +148,45 @@ actor TokenProvider {
     /// 访问令牌真正的过期时间（未减提前量），仅供显示。
     private var accessExpiresAt: Date?
     private var credential: StoredCredential?
+    /// 上一次读钥匙串是不是「暂时读不到」（开机后还没首次解锁）。
+    /// 只有这种情况值得让启动流程等一等；真的没有凭据读回来是 nil、这个标志为 false。
+    private var credentialLocked = false
     private var refreshTask: Task<String, Error>?
 
     init(store: CredentialStore = CredentialStore()) {
         self.store = store
-        // 读取失败按未登录处理，界面会提示重新登录。
-        credential = try? store.load()
+        // 读取失败按未登录处理，界面会提示重新登录 —— 但「钥匙串没解锁」是暂时状态，
+        // 单独标出来，交给启动流程重试，不然冷启动会误判成退出登录。
+        do {
+            credential = try store.load()
+        } catch {
+            credential = nil
+            if let auth = error as? AuthError, case .credentialLocked = auth {
+                credentialLocked = true
+            } else {
+                credentialLocked = false
+            }
+        }
+    }
+
+    /// 钥匙串暂时读不到：`authState` 先别下结论，等系统解锁后重试。
+    var isCredentialTemporarilyUnavailable: Bool { credentialLocked }
+
+    /// 再读一次钥匙串（设备解锁后由启动流程 / 回到前台时调用）。返回是否已登录。
+    @discardableResult
+    func retryCredentialLoad() -> Bool {
+        do {
+            credential = try store.load()
+            credentialLocked = false
+        } catch {
+            credential = nil
+            if let auth = error as? AuthError, case .credentialLocked = auth {
+                credentialLocked = true
+            } else {
+                credentialLocked = false
+            }
+        }
+        return credential != nil
     }
 
     static func isValidToken(_ value: String?) -> Bool {
@@ -169,6 +213,7 @@ actor TokenProvider {
     func completeSignIn(with reply: JSONObject) throws -> AccountProfile {
         accessToken = nil
         credential = nil
+        credentialLocked = false
         try accept(reply)
         let profile = AccountProfile.from(idToken: reply.string("id_token")) ?? .placeholder
         profile.save()
@@ -181,6 +226,7 @@ actor TokenProvider {
         accessToken = nil
         expiresAt = .distantPast
         credential = nil
+        credentialLocked = false
         AccountProfile.clearSaved()
         try store.clear()
     }

@@ -44,6 +44,9 @@ enum AuthError: Error, LocalizedError, Equatable {
     case renewalUnavailable(status: Int?)
     case invalidResponse(String)
     case storage(String)
+    /// 钥匙串暂时读不到（设备刚开机、还没首次解锁时系统返回 `errSecInteractionNotAllowed`）。
+    /// 这是**暂时**状态，不能当成「没登录」——启动流程要等解锁后重试。
+    case credentialLocked(OSStatus)
 
     var errorDescription: String? {
         switch self {
@@ -63,6 +66,8 @@ enum AuthError: Error, LocalizedError, Equatable {
             return "便单续期服务暂时不可用" + (status.map { "（HTTP \($0)）" } ?? "") + "，请稍后重试。"
         case .invalidResponse(let detail): return detail
         case .storage(let detail): return detail
+        case .credentialLocked:
+            return "系统钥匙串还没有解锁，暂时读不到本机的登录状态。解锁设备后重新打开便单即可。"
         }
     }
 }

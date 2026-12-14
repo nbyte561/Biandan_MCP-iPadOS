@@ -479,8 +479,14 @@ final class AppModel {
     var pomodoro: PomodoroSession?
     @ObservationIgnored var pomodoroTicker: Task<Void, Never>?
     var showPomodoro = false
-    /// 正挂在锁定屏幕上的实时活动；nil 表示当前没有（见 AppModel+LiveActivity.swift）。
-    var liveActivity: Activity<TaskActivityAttributes>?
+    /// 正挂在锁定屏幕上的待办卡片，按执行实例 id 各一张（见 AppModel+LiveActivity.swift）。
+    /// 系统允许每个 App 同时最多 5 个实时活动，所以这里不会无限长。
+    var taskActivities: [String: Activity<TaskActivityAttributes>] = [:]
+    /// 专注（番茄钟）卡片；nil 表示锁屏上没有专注卡片。
+    var focusActivity: Activity<FocusActivityAttributes>?
+    /// 专注开始时被「让位」收掉的待办卡片（同一事项只留专注那张）。
+    /// 专注结束后把它的卡片还回去。
+    @ObservationIgnored var suppressedTaskLiveActivityID: String?
     /// 番茄钟时长（分钟），会记住。
     var pomodoroMinutes: Int = (UserDefaults.standard.object(forKey: DefaultsKey.pomodoroMinutes) as? Int) ?? 25 {
         didSet { UserDefaults.standard.set(pomodoroMinutes, forKey: DefaultsKey.pomodoroMinutes) }
@@ -508,7 +514,11 @@ final class AppModel {
         engine = SyncEngine(client: SyncAPIClient(tokens: tokens), store: store)
         service = BiandanService(cloud: SyncAPIClient(tokens: tokens), store: store)
         // 重启后把还挂在锁屏上的实时活动接回来，否则界面上会以为没有。
-        liveActivity = Activity<TaskActivityAttributes>.activities.first
+        // 专注卡片是跟着 pomodoro 活着的，而计时没有持久化 —— 重启后剩下的那几张由
+        // `reconcileLiveActivities()` 收掉，这里只认领待办卡片。
+        for activity in Activity<TaskActivityAttributes>.activities {
+            taskActivities[activity.attributes.occurrenceID] = activity
+        }
     }
 
     // MARK: - 启动
@@ -541,24 +551,63 @@ final class AppModel {
         refreshOutboxCounts()
         Task { await checkHolidayUpdates(force: false) }
         if await tokens.isSignedIn {
-            profile = AccountProfile.loadSaved() ?? .placeholder
-            authState = .signedIn
-            // 通知上点「完成」把应用拉起时，登录状态读完再处理。
-            drainReminderInbox()
-            scheduleReminders()
-            startAutoSync()
-            await refreshRenewal()
-            syncThrottle.lastSuccess = snapshot.lastPulledAt
-            await syncNow(.startup)
+            await enterSignedIn()
+        } else if await tokens.isCredentialTemporarilyUnavailable {
+            // 设备刚开机（或被系统在开机时拉起）：钥匙串在首次解锁前拒绝访问，读不到 ≠ 没登录。
+            // 停在「正在读取本机数据…」等它一会儿，别把人直接丢到登录页。
+            if await waitForCredential() {
+                await enterSignedIn()
+            } else {
+                authState = .signedOut
+                // 只有「等到最后还是没解锁」才提示；解锁后读到空钥匙串属于真的没登录，不该报这句。
+                if await tokens.isCredentialTemporarilyUnavailable {
+                    lastError = AuthError.credentialLocked(errSecInteractionNotAllowed).localizedDescription
+                }
+            }
         } else {
             authState = .signedOut
         }
+    }
+
+    /// 登录后的启动段：读资料、排提醒、开自动同步、首次拉取。
+    private func enterSignedIn() async {
+        profile = AccountProfile.loadSaved() ?? .placeholder
+        authState = .signedIn
+        // 通知上点「完成」把应用拉起时，登录状态读完再处理。
+        drainReminderInbox()
+        scheduleReminders()
+        startAutoSync()
+        await refreshRenewal()
+        syncThrottle.lastSuccess = snapshot.lastPulledAt
+        await syncNow(.startup)
+    }
+
+    /// 冷启动的钥匙串重试：开机后首次解锁前系统拒读，最多等约 12 秒（期间界面是 `.checking`）。
+    /// 返回是否登录成功。
+    private func waitForCredential() async -> Bool {
+        for attempt in 0..<24 {
+            if attempt > 0 { try? await Task.sleep(nanoseconds: 500_000_000) }
+            if await tokens.retryCredentialLoad() { return true }
+            // 已经能读到钥匙串、只是里面没有凭据 → 确实没登录，不必再等。
+            if !(await tokens.isCredentialTemporarilyUnavailable) { return false }
+        }
+        return false
     }
 
     /// 窗口重新激活：刷新「今天」，距上次同步超过 1 分钟则同步一次。
     func appBecameActive() {
         let now = LocalDate.today()
         if now != today { today = now }
+        // 开机时被钥匙串挡在登录页（等待窗口过了还没解锁）：回到前台再试一次，
+        // 解锁之后就能自己进主界面，不用手动划掉重进。
+        if authState == .signedOut, !isDemo, !DebugFlags.offline {
+            Task { @MainActor in
+                guard await tokens.isCredentialTemporarilyUnavailable,
+                      await tokens.retryCredentialLoad(), authState == .signedOut else { return }
+                lastError = nil
+                await enterSignedIn()
+            }
+        }
         guard authState == .signedIn, !isDemo, !syncStatus.isSyncing else { return }
         if let last = lastSyncedAt, Date().timeIntervalSince(last) < 60 { return }
         Task { await syncNow(.automatic) }
@@ -641,6 +690,8 @@ final class AppModel {
         syncStatus = .idle
         lastError = AuthError.reauthorizationRequired.localizedDescription
         authState = .signedOut
+        // 授权失效也把锁屏上的卡片收掉（和退出登录一致）。
+        Task { await endAllTaskActivities(); await endFocusLiveActivity() }
     }
 
     func reopenAuthorizationPage() {
@@ -676,6 +727,9 @@ final class AppModel {
         discardOutbox()
         undoManager?.removeAllActions()
         scheduleReminders()
+        // 退出登录后锁屏上不该再挂着这个账号的待办和专注。
+        await endAllTaskActivities()
+        await endFocusLiveActivity()
     }
 
     // MARK: - 同步
@@ -828,7 +882,7 @@ final class AppModel {
         }
         scheduleReminders()
         // 数据变了，锁屏上的实时活动跟着走（待办做完了就收掉，改了时刻就更新倒计时）。
-        reconcileLiveActivity()
+        reconcileLiveActivities()
     }
 
     // MARK: - 视图数据

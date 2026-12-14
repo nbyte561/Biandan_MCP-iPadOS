@@ -86,16 +86,32 @@ extension AppModel {
     func startPomodoro(minutes: Int, item: OccurrenceItem?) {
         let link = item.map { FocusLink(occurrenceID: $0.id, listID: Int($0.task.id3) ?? 1, title: $0.task.taskTitle) }
         let name = item?.task.taskTitle ?? ""
-        pomodoro = PomodoroSession(startedAt: Date(), plannedMinutes: minutes,
-                                   title: name.isEmpty ? "专注" : name, link: link)
+        let session = PomodoroSession(startedAt: Date(), plannedMinutes: minutes,
+                                      title: name.isEmpty ? "专注" : name, link: link)
+        pomodoro = session
         startPomodoroTicker()
+        // 专注一开就挂到锁屏上（实时活动）：这是用户自己点「开始专注」触发的，符合 HIG。
+        Task { await syncFocusLiveActivity(for: session) }
     }
 
-    func pausePomodoro() { pomodoro?.pause(at: Date()) }
-    func resumePomodoro() { pomodoro?.resume(at: Date()) }
+    func pausePomodoro() {
+        pomodoro?.pause(at: Date())
+        if let session = pomodoro { Task { await syncFocusLiveActivity(for: session) } }
+    }
 
-    /// 放弃本次计时，不记录。
+    func resumePomodoro() {
+        pomodoro?.resume(at: Date())
+        if let session = pomodoro { Task { await syncFocusLiveActivity(for: session) } }
+    }
+
+    /// 放弃本次计时，不记录，锁屏卡片也一起收掉。
     func cancelPomodoro() {
+        let hadCard = focusActivity != nil
+        clearPomodoro()
+        if hadCard { Task { await endFocusLiveActivity() } }
+    }
+
+    private func clearPomodoro() {
         pomodoroTicker?.cancel()
         pomodoroTicker = nil
         pomodoro = nil
@@ -105,11 +121,13 @@ extension AppModel {
     func finishPomodoro(completed: Bool) async {
         guard let session = pomodoro else { return }
         let now = Date()
-        cancelPomodoro()
+        clearPomodoro()
         if completed {
             PomodoroNotifier.notify(title: "番茄钟结束",
                                     body: "「\(session.title)」专注了 \(session.plannedMinutes) 分钟，已记入专注记录。")
         }
+        // 完成：锁屏卡片先换成对勾停 3 秒再收；提前结束：直接撤。
+        await endFocusLiveActivity(completed ? .completed : nil)
         guard let input = session.record(at: now, completed: completed) else { return }
         await createFocus(input)
     }

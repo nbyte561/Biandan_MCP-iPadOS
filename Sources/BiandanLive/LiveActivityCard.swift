@@ -48,8 +48,8 @@ public struct LiveActivityCard: View {
 
     /// 跨度短的（≤ 2 小时，番茄钟、一场会）交给系统的定时进度条，让它自己跟着秒走。
     ///
-    /// **跨度长的不要用**：3.0.9 拿 `ProgressView(timerInterval:)` 跑 17 天的区间，
-    /// 真机上锁屏要等几十秒才出卡片 —— 系统那边渲染不出来（和 3.0.7 的 `.fixedSize()`
+    /// **跨度长的不要用**：0.3.9 拿 `ProgressView(timerInterval:)` 跑 17 天的区间，
+    /// 真机上锁屏要等几十秒才出卡片 —— 系统那边渲染不出来（和 0.3.7 的 `.fixedSize()`
     /// 是同一类问题：定时视图在扩展里比普通视图脆）。长跨度改成下面按当前时刻算一次的静态值。
     private var timerProgressRange: ClosedRange<Date>? {
         guard let span = progressSpan,
@@ -73,7 +73,7 @@ public struct LiveActivityCard: View {
     /// 给它弹性宽度，标题被挤扁、数字还飘在卡片中间（真机截图量过：内容宽 385pt，数字只画 76pt，
     /// frame 却占 173pt）。所以只能先算这段文字实际多宽，把这一列钉死。
     ///
-    /// **不要用 `.fixedSize()` 去「钉」它** —— 3.0.7 试过，扩展直接渲染不出卡片，
+    /// **不要用 `.fixedSize()` 去「钉」它** —— 0.3.7 试过，扩展直接渲染不出卡片，
     /// 锁屏上整个实时活动都不见了。固定宽度的容器是安全的，`fixedSize` 不是。
     ///
     /// 数值来源：17pt SF Rounded semibold + `monospacedDigit` 下数字前进宽 10.2pt、冒号 7.4pt。
@@ -81,7 +81,7 @@ public struct LiveActivityCard: View {
         switch state.phase {
         case .completed, .abandoned:
             // 图标 17 + 间距 4 + 三个汉字（17pt）51 ≈ 72，再留 16pt 余量：
-            // 3.0.8 给的是 74，真机 / 预览里「已完成」被挤成了两行。
+            // 0.3.8 给的是 74，真机 / 预览里「已完成」被挤成了两行。
             return 88
         case .running:
             guard let due = state.dueAt, due > .now else {

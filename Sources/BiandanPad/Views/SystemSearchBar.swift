@@ -82,7 +82,7 @@ private struct GlassSearchField: View {
         .frame(height: 40)
         // 侧栏底盘（`SidebarGlass.swift`）也是玻璃，这里仍然保留自己的玻璃胶囊：
         // 26 上系统的搜索框本身就是「玻璃上的玻璃」，胶囊靠自己的描边和交互高光和底盘分层；
-        // 换成实心底会像一块贴在面板上的补丁，和系统的观感对不上（3.1.4 起统一）。
+        // 换成实心底会像一块贴在面板上的补丁，和系统的观感对不上（0.4.14 起统一）。
         .glassEffect(.regular.interactive(), in: Capsule(style: .continuous))
         .animation(.easeOut(duration: 0.15), value: text.isEmpty)
     }

@@ -2,7 +2,7 @@ import SwiftUI
 
 // MARK: - 原生菜单（长按 / 右键）
 //
-// 3.0.4 用的是自绘面板 + `.onLongPressGesture` + `.popover`，结果两个触发方式都是死的：
+// 0.3.4 用的是自绘面板 + `.onLongPressGesture` + `.popover`，结果两个触发方式都是死的：
 //   * 长按和卡片的 `.draggable`（拖到侧栏 / 象限 / 日历）抢同一个手势，拖动赢了；
 //   * 右键 / 触控板双指点按压根没有注册入口。
 //

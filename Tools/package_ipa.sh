@@ -136,9 +136,69 @@ cat > "$APP/Info.plist" <<PLIST
     <array>
         <string>_biandan-mcp._tcp</string>
     </array>
+    <key>NSSupportsLiveActivities</key>
+    <true/>
 </dict>
 </plist>
 PLIST
+
+# 实时活动扩展：和模拟器那份一样按 .appex 组装，只是平台键换成 iPhoneOS。
+WIDGET_BIN="$ROOT/.build/out/Products/${PLATFORM_CONFIG}-iphoneos/BiandanPadWidgets"
+if [ -f "$WIDGET_BIN" ]; then
+  echo "==> 组装实时活动扩展"
+  APPEX="$APP/PlugIns/BiandanPadWidgets.appex"
+  rm -rf "$APPEX"
+  mkdir -p "$APPEX"
+  cp "$WIDGET_BIN" "$APPEX/BiandanPadWidgets"
+  chmod +x "$APPEX/BiandanPadWidgets"
+  cat > "$APPEX/Info.plist" <<WIDGET_PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>zh_CN</string>
+    <key>CFBundleDisplayName</key>
+    <string>${APP_NAME}</string>
+    <key>CFBundleExecutable</key>
+    <string>BiandanPadWidgets</string>
+    <key>CFBundleIdentifier</key>
+    <string>${BUNDLE_ID}.widgets</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>BiandanPadWidgets</string>
+    <key>CFBundlePackageType</key>
+    <string>XPC!</string>
+    <key>CFBundleShortVersionString</key>
+    <string>${VERSION}</string>
+    <key>CFBundleVersion</key>
+    <string>${BUILD_NUMBER}</string>
+    <key>MinimumOSVersion</key>
+    <string>17.0</string>
+    <key>CFBundleSupportedPlatforms</key>
+    <array>
+        <string>iPhoneOS</string>
+    </array>
+    <key>DTPlatformName</key>
+    <string>iphoneos</string>
+    <key>DTPlatformVersion</key>
+    <string>17.0</string>
+    <key>UIDeviceFamily</key>
+    <array>
+        <integer>2</integer>
+    </array>
+    <key>NSExtension</key>
+    <dict>
+        <key>NSExtensionPointIdentifier</key>
+        <string>com.apple.widgetkit-extension</string>
+    </dict>
+</dict>
+</plist>
+WIDGET_PLIST
+else
+  echo "==> 警告：没编出 BiandanPadWidgets，实时活动会不可用"
+fi
 
 # 把 actool 生成的图标键（CFBundleIcons / CFBundleIcons~ipad）并进来
 if [ -f "$PARTIAL_PLIST" ]; then
@@ -147,6 +207,10 @@ fi
 
 echo "==> ad-hoc 签名"
 # 自签工具会覆盖这层签名；先签一遍保证 bundle 结构完整、能被 codesign 校验通过。
+# 扩展要先单独签，再签外层。
+if [ -d "$APP/PlugIns/BiandanPadWidgets.appex" ]; then
+  codesign --force --timestamp=none --sign - "$APP/PlugIns/BiandanPadWidgets.appex" 2>&1 | tail -1 || true
+fi
 codesign --force --timestamp=none --sign - "$APP" 2>&1 | tail -2 || true
 
 echo "==> 打 zip 成 .ipa"

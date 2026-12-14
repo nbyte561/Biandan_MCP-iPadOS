@@ -24,10 +24,25 @@ let package = Package(
     ],
     dependencies: [grdb],
     targets: [
+        // 主 App 和实时活动扩展共用的数据契约（TaskActivityAttributes）。
+        // 两边是独立进程，只能靠模块共享类型。
+        .target(name: "BiandanLive", path: "Sources/BiandanLive"),
         .executableTarget(
             name: "BiandanPad",
-            dependencies: [.product(name: "GRDB", package: "GRDB.swift")],
+            dependencies: [.product(name: "GRDB", package: "GRDB.swift"), "BiandanLive"],
             path: "Sources/BiandanPad"
+        ),
+        // 实时活动 / 小组件扩展。构建脚本会把它的可执行文件塞进 .app/PlugIns/*.appex。
+        .executableTarget(
+            name: "BiandanPadWidgets",
+            dependencies: ["BiandanLive"],
+            path: "Sources/BiandanPadWidgets",
+            // Xcode 建 widget 扩展时会自动带这两个开关；手写 appex 不带的话，
+            // ExtensionFoundation 启动时会认为「这个二进制不是扩展」，直接 SIGTRAP。
+            //   -application-extension        编译期：只允许扩展安全 API
+            //   -Xlinker -application_extension 链接期：给 Mach-O 打上 APP_EXTENSION_SAFE 标志
+            swiftSettings: [.unsafeFlags(["-application-extension",
+                                          "-Xlinker", "-application_extension"])]
         ),
     ]
 )

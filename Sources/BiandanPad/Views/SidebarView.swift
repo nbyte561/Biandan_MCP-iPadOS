@@ -191,8 +191,7 @@ struct SidebarView: View {
 /// 同步状态的文字行。26 的玻璃胶囊和 17 / 18 的底栏共用这一段，
 /// 免得两套界面各写一遍状态渲染。
 ///
-/// 手动同步的刷新按钮已删掉：iPadOS 26 上整颗胶囊就是按钮（`SyncStatusCapsule`），
-/// 17 / 18 的底栏保持原样、只是少了那颗按钮。
+/// 状态行本身不负责点击：26 的胶囊和 17 / 18 的 `SyncStatusBar` 都把整行包进 `Button`。
 struct SyncStatusLine: View {
     @Environment(AppModel.self) private var model
     /// 胶囊里只给一行：`Text` 一折行，胶囊就从「一颗」长成「一块」。
@@ -240,13 +239,33 @@ struct SyncWarningsLabel: View {
 
 /// iOS 17 / 18 的底栏内容（材质底和分隔线由 `SyncFooterChrome` 给）。
 ///
-/// 这两个版本按要求保持原来的底栏外观，只是不再有刷新按钮。
+/// 0.4.19 补回右下角刷新图标 + 状态行可点；0.4.20 起和 26 的胶囊对齐成**单一入口**：
+/// 整行（绿点 + 「已同步 · 时间」/ 同步中 / 出错）就是按钮，去掉 `arrow.clockwise`。
+///
+/// 0.4.20 曾把命中区垫到 44pt 高，结果底栏整块从 36 长到 44，文字上下各留 15pt，
+/// 悬在中间「高不高低不低」。0.4.21 改回原来的 9 + 14 + 13 = 36pt 视觉高度：
+/// 按钮的 label 自己带上 9 / 13 的上下留白（整块 36 高、整行宽都可点），
+/// 文字和指示灯回到原来的位置，底栏也更贴近底边。
 struct SyncStatusBar: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            SyncStatusLine()
+            Button {
+                Task { await model.syncNow(.manual) }
+            } label: {
+                SyncStatusLine()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    // 原来的底栏留白（上 9 / 下 13）搬进按钮里：整块 36pt 都是命中区，
+                    // 视觉位置和 0.4.17 之前一模一样。
+                    .padding(.top, 9)
+                    .padding(.bottom, 13)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(model.syncStatus.isSyncing)
+            .help("点按立即同步（⌘R）")
+
             if !model.snapshot.warnings.isEmpty {
                 SyncWarningsLabel()
             }
@@ -307,8 +326,8 @@ struct SidebarScrollEdge: ViewModifier {
 
 /// 侧栏底部的同步状态。
 ///
-/// - iOS 17 / 18：保持原来的底栏 —— `safeAreaInset` + 材质底 + 一条分隔线，
-///   只少了刷新按钮（`SyncStatusBar` / `SyncFooterChrome`）；
+/// - iOS 17 / 18：保持材质底 + 一条分隔线，但交互和 26 一致 —— 整条状态行
+///   （绿点 + 「已同步 · 时间」）就是按钮（`SyncStatusBar` / `SyncFooterChrome`）；
 /// - iPadOS 26 起：底栏的材质底、渐隐和刷新按钮全部去掉，只留一颗浮在左下角的
 ///   液态玻璃胶囊（`SyncStatusCapsule`），点它就是立即同步。
 ///
@@ -317,10 +336,16 @@ struct SidebarScrollEdge: ViewModifier {
 /// 行仍会从胶囊下面经过（由胶囊自己的玻璃负责模糊）；停下来时最后一行落在胶囊上方，
 /// 不会被压住。胶囊视觉高度 32，但命中区域补到了 44（HIG 最小可点尺寸）。
 struct SyncFooterBar: ViewModifier {
+    /// 调试：`BIANDAN_PAD_LEGACY_FOOTER=1` 强制走 17 / 18 的底栏 ——
+    /// 本机只有 27 的运行时，用它看旧底栏（状态行可点 + 恢复的刷新图标）。
+    private var forceLegacyFooter: Bool {
+        ProcessInfo.processInfo.environment["BIANDAN_PAD_LEGACY_FOOTER"] == "1"
+    }
+
     @ViewBuilder
     func body(content: Content) -> some View {
         #if os(iOS)
-        if #available(iOS 26.0, *) {
+        if #available(iOS 26.0, *), !forceLegacyFooter {
             content
                 // 只留一段空白给列表做底部内边距：停下时最后一行不压在胶囊底下。
                 //
@@ -361,12 +386,13 @@ struct SyncFooterBar: ViewModifier {
 /// 原来只给了 10pt 外边距就贴在列表上：行内容滚到最下面时会从文字底下穿过去
 /// （「已同步 · 11:40」和分类名叠在一起，刷新按钮压住角标），既难读也难点。
 /// 这里给一条 `.regularMaterial` 底栏 + 一条顶部细线把边界勾出来。
+///
+/// 上下留白（9 / 13）在 0.4.21 搬进了 `SyncStatusBar` 的按钮 label：底栏总高仍是
+/// 9 + 14 + 13 = 36，横向 12 留在这里。
 private struct SyncFooterChrome: ViewModifier {
     func body(content: Content) -> some View {
         content
             .padding(.horizontal, 12)
-            .padding(.top, 9)
-            .padding(.bottom, 13)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(.regularMaterial)
             .overlay(alignment: .top) {
